@@ -1,0 +1,2199 @@
+(() => {
+  'use strict';
+
+  const STORAGE_KEYS = {
+    THEME: 'chsl_mock_theme',
+    HISTORY: 'chsl_attempt_history_v1',
+    ACTIVE_ATTEMPT: 'chsl_active_attempt_v1',
+    HF_REPO: 'chsl_hf_dataset_repo',
+  };
+
+  // Default Hugging Face dataset repo slug
+  const DEFAULT_HF_REPO = 'ramdaemon/ssc-chsl-mock-papers';
+
+  const IDB_NAME = 'chsl_mock_portal_db';
+  const IDB_VERSION = 1;
+  const IDB_STORE = 'papers';
+
+  const MARKS_CORRECT = 2;
+  const MARKS_WRONG = 0.5;
+
+  const SECTION_SHORT_NAMES = {
+    'English Language (Basic Knowledge)': 'English Language',
+    'General Intelligence': 'General Intelligence',
+    'Quantitative Aptitude (Basic Arithmetic Skill)': 'Quantitative Aptitude',
+    'General Awareness': 'General Awareness',
+  };
+
+  // ==================== APPLICATION STATE ====================
+  const state = {
+    library: [], // Array of stored paper records (metadata + raw + asset Blobs)
+    paperCache: {}, // Normalized paper objects keyed by paper.id
+    blobUrlsByPaper: {}, // Map<paperId, string[]> for revoking object URLs
+    hfRepo: '',
+    hfCatalog: [],
+    hfSearch: '',
+    selectedMode: 'exam', // 'exam' | 'practice'
+    selectedScope: 'ALL',
+    pendingPaper: null, // { paper, fullSectionCount }
+    exam: null,
+    timerInterval: null,
+    lastReviewedResult: null,
+    reviewFilterStatus: 'all',
+    reviewFilterSection: 'ALL',
+  };
+
+  // ==================== DOM & FORMAT HELPERS ====================
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatPassageHtml(text) {
+    const escaped = escapeHtml(text);
+    return escaped.replace(/(\(\d+\)_+|_+)/g, '<span class="blank-token">$1</span>');
+  }
+
+  function formatClock(totalSeconds) {
+    const sec = Math.max(0, Math.floor(totalSeconds));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    if (h > 0) return `${pad(h)}:${pad(m)}:${pad(s)}`;
+    return `${pad(m)}:${pad(s)}`;
+  }
+
+  function shortSection(name) {
+    return SECTION_SHORT_NAMES[name] || name;
+  }
+
+  function switchView(viewId) {
+    document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+    $(viewId).classList.add('active');
+    window.scrollTo(0, 0);
+  }
+
+  function showToast(message, type = 'info') {
+    const toast = $('import-status');
+    if (!toast) return;
+    toast.textContent = message;
+    toast.className = `import-status status-${type}`;
+    toast.classList.remove('hidden');
+  }
+
+  function guessMimeType(path) {
+    const lower = (path || '').toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.svg')) return 'image/svg+xml';
+    if (lower.endsWith('.json')) return 'application/json';
+    return 'application/octet-stream';
+  }
+
+  function slugify(str) {
+    return String(str || 'paper')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64) || `paper_${Date.now()}`;
+  }
+
+  // ==================== THEME ====================
+  function initTheme() {
+    const saved = localStorage.getItem(STORAGE_KEYS.THEME) || 'light';
+    applyTheme(saved);
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem(STORAGE_KEYS.THEME, theme);
+    const isDark = theme === 'dark';
+    document.querySelectorAll('.theme-icon').forEach((el) => {
+      el.textContent = isDark ? '☀️' : '🌙';
+    });
+    document.querySelectorAll('.theme-text').forEach((el) => {
+      el.textContent = isDark ? 'Light' : 'Dark';
+    });
+  }
+
+  function toggleTheme() {
+    const current = document.documentElement.getAttribute('data-theme') || 'light';
+    applyTheme(current === 'dark' ? 'light' : 'dark');
+  }
+
+  // ==================== INDEXEDDB PAPER LIBRARY ====================
+  function openLibraryDb() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        reject(new Error('IndexedDB is not supported in this browser.'));
+        return;
+      }
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+    });
+  }
+
+  async function dbGetAllPapers() {
+    try {
+      const db = await openLibraryDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function dbSavePaper(record) {
+    try {
+      const db = await openLibraryDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {
+      // Fallback: paper remains in state.library for the current session
+    }
+  }
+
+  async function dbDeletePaper(paperId) {
+    try {
+      const db = await openLibraryDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(paperId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {}
+  }
+
+  async function dbClearPapers() {
+    try {
+      const db = await openLibraryDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {}
+  }
+
+  // ==================== PURE CLIENT-SIDE ZIP EXTRACTOR ====================
+  async function inflateRawBytes(compressedBytes) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('This browser does not support DecompressionStream for .zip extraction. Please unzip the folder first and load the folder.');
+    }
+    const stream = new Blob([compressedBytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+  }
+
+  async function extractZipEntries(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const view = new DataView(arrayBuffer);
+
+    // Locate End of Central Directory (0x06054b50) from the tail
+    let eocdOffset = -1;
+    const minOffset = Math.max(0, bytes.length - 65557);
+    for (let i = bytes.length - 22; i >= minOffset; i -= 1) {
+      if (view.getUint32(i, true) === 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset === -1) {
+      throw new Error('Invalid or unsupported ZIP archive.');
+    }
+
+    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    const cdOffset = view.getUint32(eocdOffset + 16, true);
+    const decoder = new TextDecoder('utf-8');
+
+    const extracted = [];
+    let cursor = cdOffset;
+
+    for (let idx = 0; idx < totalEntries; idx += 1) {
+      if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) {
+        break;
+      }
+
+      const method = view.getUint16(cursor + 10, true);
+      const compressedSize = view.getUint32(cursor + 20, true);
+      const nameLen = view.getUint16(cursor + 28, true);
+      const extraLen = view.getUint16(cursor + 30, true);
+      const commentLen = view.getUint16(cursor + 32, true);
+      const localHeaderOffset = view.getUint32(cursor + 42, true);
+
+      const rawName = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+      const cleanPath = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
+      cursor += 46 + nameLen + extraLen + commentLen;
+
+      if (!cleanPath || cleanPath.endsWith('/') || cleanPath.startsWith('__MACOSX/')) {
+        continue;
+      }
+
+      if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+        continue;
+      }
+
+      const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+      const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      const compressedSlice = bytes.subarray(dataStart, dataStart + compressedSize);
+
+      let contentBytes;
+      if (method === 0) {
+        contentBytes = compressedSlice;
+      } else if (method === 8) {
+        contentBytes = await inflateRawBytes(compressedSlice);
+      } else {
+        throw new Error(`Unsupported ZIP compression method (${method}) for ${cleanPath}.`);
+      }
+
+      extracted.push({
+        path: cleanPath,
+        blob: new Blob([contentBytes], { type: guessMimeType(cleanPath) }),
+      });
+    }
+
+    return extracted;
+  }
+
+  // ==================== CLIENT-SIDE PAPER IMPORTER ====================
+  function buildPaperRecord(raw, paperId, assetBlobs, baseRemoteUrl = null) {
+    if (!raw || !Array.isArray(raw.questions) || raw.questions.length === 0) {
+      throw new Error('Invalid paper JSON: missing a non-empty "questions" array.');
+    }
+
+    const meta = raw.metadata || {};
+    const questions = raw.questions;
+    const sections =
+      Array.isArray(meta.sections) && meta.sections.length
+        ? meta.sections
+        : Array.from(new Set(questions.map((q) => q.section).filter(Boolean)));
+
+    const title =
+      meta.title ||
+      (meta.exam_name && meta.exam_date ? `${meta.exam_name} — ${meta.exam_date}` : paperId);
+
+    return {
+      id: paperId,
+      title,
+      shortTitle: meta.exam_date ? `${meta.exam_date}${meta.exam_time ? ` • ${meta.exam_time}` : ''}` : title,
+      examDate: meta.exam_date || '',
+      examTime: meta.exam_time || '10:00 AM - 11:00 AM',
+      totalQuestions: questions.length,
+      sectionCount: sections.length,
+      durationMinutes: Number(meta.duration_minutes) || 60,
+      marksCorrect: meta.marks_correct != null ? Number(meta.marks_correct) : MARKS_CORRECT,
+      marksWrong: meta.marks_wrong != null ? Number(meta.marks_wrong) : MARKS_WRONG,
+      baseRemoteUrl,
+      addedAt: Date.now(),
+      raw,
+      assets: assetBlobs, // Plain object { 'diagrams/fig.png': Blob }
+    };
+  }
+
+  async function importVirtualEntries(virtualEntries, fallbackLabel) {
+    // Normalize paths
+    const normalized = virtualEntries.map((item) => ({
+      path: item.path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''),
+      blob: item.blob,
+    }));
+
+    const jsonEntries = normalized.filter((item) => {
+      const lower = item.path.toLowerCase();
+      return lower === 'questions.json' || lower.endsWith('/questions.json');
+    });
+
+    // Fallback if user dropped a single differently-named .json file
+    if (!jsonEntries.length) {
+      const singleJson = normalized.filter((item) => item.path.toLowerCase().endsWith('.json'));
+      if (singleJson.length === 1) {
+        jsonEntries.push(singleJson[0]);
+      }
+    }
+
+    if (!jsonEntries.length) {
+      throw new Error('No "questions.json" found in the selected folder or archive.');
+    }
+
+    const importedPapers = [];
+
+    for (const qEntry of jsonEntries) {
+      const text = await qEntry.blob.text();
+      const raw = JSON.parse(text);
+      const slashIdx = qEntry.path.lastIndexOf('/');
+      const dirPrefix = slashIdx >= 0 ? qEntry.path.slice(0, slashIdx + 1) : '';
+
+      // Derive paper ID from folder name or metadata
+      const folderParts = dirPrefix.replace(/\/+$/, '').split('/').filter(Boolean);
+      const folderName = folderParts.length ? folderParts[folderParts.length - 1] : '';
+      const meta = raw.metadata || {};
+      const derivedId =
+        folderName ||
+        slugify(meta.title || `${meta.exam_name || fallbackLabel}_${meta.exam_date || ''}`);
+
+      // Collect all assets under this paper's folder
+      const assetBlobs = {};
+      const assetLookupLower = {};
+      for (const entry of normalized) {
+        if (entry === qEntry) continue;
+        if (dirPrefix && !entry.path.startsWith(dirPrefix)) continue;
+        const rel = dirPrefix ? entry.path.slice(dirPrefix.length) : entry.path;
+        if (!rel || rel.endsWith('.json')) continue;
+        assetBlobs[rel] = entry.blob;
+        assetLookupLower[rel.toLowerCase()] = rel;
+      }
+
+      // Normalize case differences if any diagram path differs in casing
+      for (const q of raw.questions || []) {
+        if (q.diagram && !assetBlobs[q.diagram]) {
+          const match = assetLookupLower[String(q.diagram).toLowerCase()];
+          if (match) q.diagram = match;
+        }
+        for (const opt of q.options || []) {
+          if (opt && opt.diagram && !assetBlobs[opt.diagram]) {
+            const match = assetLookupLower[String(opt.diagram).toLowerCase()];
+            if (match) opt.diagram = match;
+          }
+        }
+      }
+
+      const record = buildPaperRecord(raw, derivedId, assetBlobs);
+      await saveOrUpdateLibraryRecord(record);
+      importedPapers.push(record);
+    }
+
+    return importedPapers;
+  }
+
+  async function saveOrUpdateLibraryRecord(record) {
+    // Revoke old blob URLs & invalidate normalized cache for this paper
+    revokePaperBlobUrls(record.id);
+    delete state.paperCache[record.id];
+
+    const existingIdx = state.library.findIndex((p) => p.id === record.id);
+    if (existingIdx >= 0) {
+      state.library[existingIdx] = record;
+    } else {
+      state.library.push(record);
+    }
+    state.library.sort((a, b) =>
+      (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
+    );
+    await dbSavePaper(record);
+  }
+
+  async function handleFileListImport(fileList, sourceLabel) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    showToast('Processing paper files in your browser...', 'info');
+
+    try {
+      const zipFiles = files.filter((f) => f.name.toLowerCase().endsWith('.zip'));
+      const nonZipFiles = files.filter((f) => !f.name.toLowerCase().endsWith('.zip'));
+
+      let totalImported = 0;
+
+      for (const zf of zipFiles) {
+        const buf = await zf.arrayBuffer();
+        const entries = await extractZipEntries(buf);
+        const added = await importVirtualEntries(entries, zf.name.replace(/\.zip$/i, ''));
+        totalImported += added.length;
+      }
+
+      if (nonZipFiles.length) {
+        const virtualEntries = nonZipFiles.map((f) => ({
+          path: f.webkitRelativePath || f.name,
+          blob: f,
+        }));
+        const added = await importVirtualEntries(virtualEntries, sourceLabel || 'paper');
+        totalImported += added.length;
+      }
+
+      renderPapersGrid();
+      renderScopeOptions();
+      renderHfCatalog();
+      renderHistoryTable();
+      showToast(`Imported ${totalImported} paper${totalImported === 1 ? '' : 's'} into your browser library.`, 'success');
+    } catch (err) {
+      showToast(`Import failed: ${err.message}`, 'error');
+    }
+  }
+
+  async function readDroppedEntry(entry, prefix = '') {
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      return [{ path: `${prefix}${entry.name}`, file }];
+    }
+    if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const children = [];
+      // readEntries may return batches of 100
+      while (true) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch.length) break;
+        children.push(...batch);
+      }
+      const nested = [];
+      for (const child of children) {
+        nested.push(...(await readDroppedEntry(child, `${prefix}${entry.name}/`)));
+      }
+      return nested;
+    }
+    return [];
+  }
+
+  async function handleDropEvent(e) {
+    e.preventDefault();
+    const dt = e.dataTransfer;
+    if (!dt) return;
+
+    const items = Array.from(dt.items || []);
+    const hasEntryApi = items.some((it) => typeof it.webkitGetAsEntry === 'function');
+
+    if (hasEntryApi) {
+      showToast('Reading dropped folder / archive...', 'info');
+      try {
+        const collected = [];
+        for (const item of items) {
+          const entry = item.webkitGetAsEntry();
+          if (entry) {
+            collected.push(...(await readDroppedEntry(entry, '')));
+          }
+        }
+        const zipItems = collected.filter((c) => c.file.name.toLowerCase().endsWith('.zip') && !c.path.includes('/'));
+        const otherItems = collected.filter((c) => !(c.file.name.toLowerCase().endsWith('.zip') && !c.path.includes('/')));
+
+        let totalImported = 0;
+        for (const zc of zipItems) {
+          const entries = await extractZipEntries(await zc.file.arrayBuffer());
+          const added = await importVirtualEntries(entries, zc.file.name.replace(/\.zip$/i, ''));
+          totalImported += added.length;
+        }
+        if (otherItems.length) {
+          const virtualEntries = otherItems.map((c) => ({ path: c.path, blob: c.file }));
+          const added = await importVirtualEntries(virtualEntries, 'dropped_paper');
+          totalImported += added.length;
+        }
+        renderPapersGrid();
+        renderScopeOptions();
+        renderHfCatalog();
+        renderHistoryTable();
+        showToast(`Imported ${totalImported} paper${totalImported === 1 ? '' : 's'} into your browser library.`, 'success');
+      } catch (err) {
+        showToast(`Import failed: ${err.message}`, 'error');
+      }
+      return;
+    }
+
+    if (dt.files && dt.files.length) {
+      await handleFileListImport(dt.files, 'dropped_paper');
+    }
+  }
+
+  function normalizeRemoteUrl(rawUrl) {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) return '';
+    // Convert Hugging Face /blob/<rev>/ web URLs to /resolve/<rev>/ file URLs
+    return trimmed.replace(
+      /^(https:\/\/huggingface\.co\/(?:datasets\/)?[^/]+\/[^/]+)\/blob\/([^/]+\/.+)$/i,
+      '$1/resolve/$2'
+    );
+  }
+
+  function parseHfRepoSlug(input) {
+    const val = (input || '').trim();
+    if (!val) return '';
+    const urlMatch = val.match(/huggingface\.co\/datasets\/([^/]+\/[^/?#]+)/i);
+    if (urlMatch) return urlMatch[1];
+    const slugMatch = val.match(/^([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+)$/);
+    return slugMatch ? slugMatch[1] : '';
+  }
+
+  function showHfStatus(message, type = 'info') {
+    const el = $('hf-catalog-status');
+    if (!el) return;
+    el.textContent = message;
+    el.className = `import-status status-${type}`;
+    el.classList.remove('hidden');
+  }
+
+  async function loadHfCatalog(repoInput) {
+    const slug = parseHfRepoSlug(repoInput);
+    if (!slug) {
+      showHfStatus('Enter a valid Hugging Face dataset repo (e.g. username/ssc-chsl-papers).', 'error');
+      return;
+    }
+
+    state.hfRepo = slug;
+    localStorage.setItem(STORAGE_KEYS.HF_REPO, slug);
+    $('hf-repo-input').value = slug;
+    const openLink = $('hf-open-repo-link');
+    openLink.href = `https://huggingface.co/datasets/${slug}`;
+    openLink.classList.remove('hidden');
+
+    showHfStatus(`Loading catalog from huggingface.co/datasets/${slug}...`, 'info');
+    $('hf-catalog-grid').innerHTML = '';
+
+    try {
+      let papers = null;
+
+      // 1. Try catalog.json via plain GET (no custom headers)
+      try {
+        const catRes = await fetch(`https://huggingface.co/datasets/${slug}/resolve/main/catalog.json`);
+        if (catRes.ok) {
+          const catData = await catRes.json();
+          if (catData && Array.isArray(catData.papers)) {
+            papers = catData.papers.map((p) => ({
+              id: p.id,
+              title: p.title || p.id,
+              exam_date: p.exam_date || '',
+              exam_time: p.exam_time || '',
+              total_questions: p.total_questions || 100,
+              size_bytes: p.size_bytes || 0,
+              zip_path: p.zip_path || `papers/${p.id}.zip`,
+            }));
+          }
+        }
+      } catch (_) {}
+
+      // 2. Fallback: query Hub tree API for .zip files under papers/ or root
+      if (!papers) {
+        const treePaths = [`papers`, ``];
+        for (const sub of treePaths) {
+          const apiUrl = sub
+            ? `https://huggingface.co/api/datasets/${slug}/tree/main/${sub}`
+            : `https://huggingface.co/api/datasets/${slug}/tree/main`;
+          const treeRes = await fetch(apiUrl);
+          if (treeRes.ok) {
+            const items = await treeRes.json();
+            const zips = (items || []).filter(
+              (it) => it.type === 'file' && String(it.path || '').toLowerCase().endsWith('.zip')
+            );
+            if (zips.length) {
+              papers = zips.map((it) => {
+                const fileName = it.path.split('/').pop();
+                const id = fileName.replace(/\.zip$/i, '');
+                return {
+                  id,
+                  title: id.replace(/_/g, ' '),
+                  exam_date: '',
+                  exam_time: '',
+                  total_questions: null,
+                  size_bytes: it.size || 0,
+                  zip_path: it.path,
+                };
+              });
+              break;
+            }
+          }
+        }
+      }
+
+      if (!papers || !papers.length) {
+        state.hfCatalog = [];
+        $('hf-search-input').classList.add('hidden');
+        showHfStatus('No catalog.json or .zip paper packs found in this Hugging Face dataset.', 'error');
+        return;
+      }
+
+      state.hfCatalog = papers;
+      $('hf-search-input').classList.toggle('hidden', papers.length < 3);
+      showHfStatus(`Found ${papers.length} paper pack${papers.length === 1 ? '' : 's'} on Hugging Face.`, 'success');
+      renderHfCatalog();
+    } catch (err) {
+      showHfStatus(
+        `Could not fetch catalog (${err.message}). You can still open the dataset page directly, download a .zip, and drop it above.`,
+        'error'
+      );
+    }
+  }
+
+  async function loadPaperFromHf(paperEntry, btnEl) {
+    if (!state.hfRepo || !paperEntry) return;
+    const zipUrl = `https://huggingface.co/datasets/${state.hfRepo}/resolve/main/${paperEntry.zip_path}`;
+    const origText = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'Downloading...';
+    }
+
+    showHfStatus(`Fetching ${paperEntry.id}.zip from Hugging Face...`, 'info');
+    try {
+      const res = await fetch(zipUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      const entries = await extractZipEntries(buf);
+      const added = await importVirtualEntries(entries, paperEntry.id);
+      renderPapersGrid();
+      renderScopeOptions();
+      renderHfCatalog();
+      renderHistoryTable();
+      showHfStatus(`Loaded "${added[0] ? added[0].title : paperEntry.title}" into your offline library.`, 'success');
+    } catch (err) {
+      showHfStatus(
+        `Direct browser fetch failed (${err.message}). Use the "Download .ZIP" link on the card and drop the file into the box above.`,
+        'error'
+      );
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+    }
+  }
+
+  function renderHfCatalog() {
+    const grid = $('hf-catalog-grid');
+    if (!grid) return;
+
+    const query = state.hfSearch.trim().toLowerCase();
+    const filtered = state.hfCatalog.filter(
+      (p) =>
+        !query ||
+        (p.title || '').toLowerCase().includes(query) ||
+        (p.id || '').toLowerCase().includes(query) ||
+        (p.exam_date || '').toLowerCase().includes(query)
+    );
+
+    if (!filtered.length) {
+      grid.innerHTML = state.hfCatalog.length
+        ? '<p class="muted">No catalog papers match your filter.</p>'
+        : '';
+      return;
+    }
+
+    grid.innerHTML = filtered
+      .map((p, idx) => {
+        const inLib = state.library.some((lib) => lib.id === p.id);
+        const sizeLabel = p.size_bytes ? `${(p.size_bytes / 1024).toFixed(0)} KB` : '';
+        const qLabel = p.total_questions ? `${p.total_questions} Qs` : '.ZIP';
+        const downloadUrl = `https://huggingface.co/datasets/${state.hfRepo}/resolve/main/${p.zip_path}?download=true`;
+
+        return `
+          <article class="hf-card">
+            <div>
+              <div class="hf-card-meta">
+                <span>${escapeHtml(p.exam_date || p.id)}${sizeLabel ? ` &bull; ${sizeLabel}` : ''}</span>
+                <span class="pill-tag">${escapeHtml(qLabel)}</span>
+              </div>
+              <h3>${escapeHtml(p.title)}</h3>
+            </div>
+            <div class="hf-card-actions">
+              <button
+                type="button"
+                class="btn ${inLib ? 'btn-outline' : 'btn-primary'} btn-sm"
+                data-hf-idx="${idx}"
+              >
+                ${inLib ? 'In Library ✓' : 'Load Paper'}
+              </button>
+              <a
+                href="${escapeHtml(downloadUrl)}"
+                class="btn btn-outline btn-sm"
+                target="_blank"
+                rel="noopener"
+                title="Direct browser download fallback"
+              >
+                Download &#8599;
+              </a>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    grid.querySelectorAll('button[data-hf-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = filtered[Number(btn.getAttribute('data-hf-idx'))];
+        loadPaperFromHf(item, btn);
+      });
+    });
+  }
+
+  async function handleUrlImport(rawUrl) {
+    const trimmed = normalizeRemoteUrl(rawUrl);
+    if (!trimmed) {
+      showToast('Please paste a direct URL to a .zip or questions.json file.', 'error');
+      return;
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(trimmed);
+    } catch (_) {
+      showToast('Invalid URL format.', 'error');
+      return;
+    }
+
+    showToast('Downloading paper from URL...', 'info');
+    try {
+      const res = await fetch(parsedUrl.href);
+      if (!res.ok) throw new Error(`HTTP ${res.status} while fetching URL`);
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const isZip = parsedUrl.pathname.toLowerCase().endsWith('.zip') || contentType.includes('zip');
+
+      if (isZip) {
+        const buf = await res.arrayBuffer();
+        const entries = await extractZipEntries(buf);
+        const nameHint = parsedUrl.pathname.split('/').pop().replace(/\.zip$/i, '') || 'remote_paper';
+        const added = await importVirtualEntries(entries, nameHint);
+        renderPapersGrid();
+        renderScopeOptions();
+        renderHfCatalog();
+        renderHistoryTable();
+        showToast(`Imported ${added.length} paper${added.length === 1 ? '' : 's'} from ZIP URL.`, 'success');
+      } else {
+        const raw = await res.json();
+        const folderHint = parsedUrl.pathname.split('/').slice(-2, -1)[0] || '';
+        const meta = raw.metadata || {};
+        const paperId =
+          folderHint || slugify(meta.title || `${meta.exam_name || 'remote'}_${meta.exam_date || ''}`);
+        const record = buildPaperRecord(raw, paperId, {}, parsedUrl.href);
+        await saveOrUpdateLibraryRecord(record);
+        renderPapersGrid();
+        renderScopeOptions();
+        renderHfCatalog();
+        renderHistoryTable();
+        showToast(`Imported "${record.title}" from URL.`, 'success');
+      }
+      $('url-import-input').value = '';
+    } catch (err) {
+      showToast(
+        `Could not load from URL (${err.message}). If the host blocks browser CORS, download the file first and drop it here.`,
+        'error'
+      );
+    }
+  }
+
+  // ==================== NORMALIZATION & BLOB URL RESOLUTION ====================
+  function revokePaperBlobUrls(paperId) {
+    const urls = state.blobUrlsByPaper[paperId];
+    if (urls && urls.length) {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+    }
+    delete state.blobUrlsByPaper[paperId];
+  }
+
+  function resolveDiagramSource(record, relPath, urlBucket) {
+    if (!relPath) return null;
+    if (/^(https?:|data:|blob:)/i.test(relPath)) return relPath;
+
+    const cleanRel = String(relPath).replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    const blob = record.assets && record.assets[cleanRel];
+    if (blob) {
+      const objUrl = URL.createObjectURL(blob);
+      urlBucket.push(objUrl);
+      return objUrl;
+    }
+
+    if (record.baseRemoteUrl) {
+      try {
+        return new URL(cleanRel, record.baseRemoteUrl).href;
+      } catch (_) {}
+    }
+
+    return null;
+  }
+
+  function getNormalizedPaper(paperId) {
+    if (state.paperCache[paperId]) {
+      return state.paperCache[paperId];
+    }
+
+    const record = state.library.find((p) => p.id === paperId);
+    if (!record) return null;
+
+    const raw = record.raw;
+    const meta = raw.metadata || {};
+    const urlBucket = [];
+
+    const questions = (raw.questions || []).map((q, idx) => {
+      const normalizedOptions = (q.options || []).map((opt, optIdx) => ({
+        index: opt.index || optIdx + 1,
+        text: opt.text || null,
+        diagram: resolveDiagramSource(record, opt.diagram, urlBucket),
+      }));
+
+      return {
+        uid: idx,
+        sourceId: q.id || `q_${idx + 1}`,
+        section: q.section || 'General',
+        questionNumber: q.question_number || idx + 1,
+        globalNumber: idx + 1,
+        questionText: q.question_text || '',
+        passage: q.passage || null,
+        diagram: resolveDiagramSource(record, q.diagram, urlBucket),
+        diagramDescription: q.diagram_description || null,
+        explanation: q.explanation || null,
+        options: normalizedOptions,
+        correctOption: Number(q.correct_option) || 1,
+      };
+    });
+
+    const sections = [];
+    questions.forEach((q) => {
+      if (!sections.includes(q.section)) sections.push(q.section);
+    });
+
+    state.blobUrlsByPaper[paperId] = urlBucket;
+
+    const normalized = {
+      id: record.id,
+      title: record.title,
+      shortTitle: record.shortTitle,
+      examName: meta.exam_name || 'SSC CHSL Tier I',
+      examDate: meta.exam_date || 'N/A',
+      examTime: meta.exam_time || '10:00 AM - 11:00 AM',
+      durationMinutes: Number(meta.duration_minutes) || 60,
+      marksCorrect: meta.marks_correct != null ? Number(meta.marks_correct) : MARKS_CORRECT,
+      marksWrong: meta.marks_wrong != null ? Number(meta.marks_wrong) : MARKS_WRONG,
+      sections,
+      questions,
+    };
+
+    state.paperCache[paperId] = normalized;
+    return normalized;
+  }
+
+  // ==================== STORAGE: HISTORY & ACTIVE ATTEMPT ====================
+  function getHistory() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEYS.HISTORY) || '[]');
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveToHistory(resultRecord) {
+    const list = getHistory();
+    list.unshift(resultRecord);
+    localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(list.slice(0, 25)));
+  }
+
+  function getActiveAttempt() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEYS.ACTIVE_ATTEMPT) || 'null');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function persistActiveAttempt() {
+    if (!state.exam) return;
+    const payload = {
+      paperId: state.exam.paper.id,
+      paperTitle: state.exam.paper.title,
+      mode: state.exam.mode,
+      scope: state.exam.scope,
+      currentIndex: state.exam.currentIndex,
+      remainingSeconds: state.exam.remainingSeconds,
+      elapsedSeconds: state.exam.elapsedSeconds,
+      totalSeconds: state.exam.totalSeconds,
+      responses: state.exam.responses,
+      savedAt: Date.now(),
+    };
+    try {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_ATTEMPT, JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function clearActiveAttempt() {
+    localStorage.removeItem(STORAGE_KEYS.ACTIVE_ATTEMPT);
+  }
+
+  // ==================== HOME VIEW RENDERING ====================
+  async function initHome() {
+    const stored = await dbGetAllPapers();
+    state.library = stored.sort(
+      (a, b) => (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
+    );
+    renderScopeOptions();
+    renderPapersGrid();
+    renderHistoryTable();
+
+    const savedRepo = localStorage.getItem(STORAGE_KEYS.HF_REPO) || DEFAULT_HF_REPO;
+    if (savedRepo) {
+      $('hf-repo-input').value = savedRepo;
+      loadHfCatalog(savedRepo);
+    }
+  }
+
+  function renderScopeOptions() {
+    const select = $('section-scope-select');
+    const prev = state.selectedScope;
+    const allSections = new Set([
+      'English Language (Basic Knowledge)',
+      'General Intelligence',
+      'Quantitative Aptitude (Basic Arithmetic Skill)',
+      'General Awareness',
+    ]);
+    state.library.forEach((p) => {
+      const secs = (p.raw && p.raw.metadata && p.raw.metadata.sections) || [];
+      secs.forEach((s) => allSections.add(s));
+    });
+
+    const opts = ['<option value="ALL">Full Paper (All Sections)</option>'];
+    Array.from(allSections).forEach((sec) => {
+      opts.push(`<option value="${escapeHtml(sec)}">Section: ${escapeHtml(shortSection(sec))}</option>`);
+    });
+    select.innerHTML = opts.join('');
+    if (Array.from(allSections).includes(prev) || prev === 'ALL') {
+      select.value = prev;
+    } else {
+      state.selectedScope = 'ALL';
+      select.value = 'ALL';
+    }
+  }
+
+  function renderPapersGrid() {
+    const grid = $('papers-grid');
+    const emptyEl = $('library-empty');
+    const clearLibBtn = $('btn-clear-library');
+    const history = getHistory();
+    const activeSaved = getActiveAttempt();
+
+    $('papers-count-badge').textContent = `${state.library.length} Paper${state.library.length === 1 ? '' : 's'} Loaded`;
+    clearLibBtn.classList.toggle('hidden', state.library.length === 0);
+
+    if (!state.library.length) {
+      grid.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+
+    const cardsHtml = state.library.map((entry) => {
+      const paperAttempts = history.filter((h) => h.paperId === entry.id);
+      const bestScore = paperAttempts.length
+        ? Math.max(...paperAttempts.map((a) => a.score))
+        : null;
+      const canResume = activeSaved && activeSaved.paperId === entry.id;
+      const maxMarks = entry.totalQuestions * entry.marksCorrect;
+
+      return `
+        <article class="paper-card">
+          <div class="paper-card-top">
+            <div class="paper-date-row">
+              <span>${escapeHtml(entry.examDate || 'Local Paper')}${entry.examTime ? ` &bull; ${escapeHtml(entry.examTime)}` : ''}</span>
+              <div class="paper-card-badges">
+                <span class="pill-tag">${entry.totalQuestions} Qs</span>
+                <button type="button" class="btn-icon-remove" data-action="remove" data-paper-id="${escapeHtml(entry.id)}" title="Remove from browser library">&times;</button>
+              </div>
+            </div>
+            <h3>${escapeHtml(entry.title)}</h3>
+            <div class="paper-meta-list">
+              <span class="meta-pill">${entry.sectionCount} Sections</span>
+              <span class="meta-pill">${maxMarks} Marks</span>
+              <span class="meta-pill">+${entry.marksCorrect} / &minus;${entry.marksWrong}</span>
+            </div>
+          </div>
+
+          <div class="paper-card-stats">
+            <span>Attempts: <strong>${paperAttempts.length}</strong></span>
+            <span>Best Score: <strong>${bestScore !== null ? bestScore.toFixed(1) : '—'}</strong></span>
+          </div>
+
+          <div class="paper-card-actions">
+            ${
+              canResume
+                ? `<button type="button" class="btn btn-amber" data-action="resume" data-paper-id="${escapeHtml(entry.id)}">Resume</button>`
+                : ''
+            }
+            <button type="button" class="btn btn-primary" data-action="start" data-paper-id="${escapeHtml(entry.id)}">
+              ${canResume ? 'New Attempt' : 'Start Test'}
+            </button>
+          </div>
+        </article>
+      `;
+    });
+
+    grid.innerHTML = cardsHtml.join('');
+
+    grid.querySelectorAll('button[data-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const paperId = btn.getAttribute('data-paper-id');
+        const action = btn.getAttribute('data-action');
+        if (action === 'resume') {
+          resumeSavedAttempt(paperId);
+        } else if (action === 'remove') {
+          await removePaperFromLibrary(paperId);
+        } else {
+          openInstructions(paperId);
+        }
+      });
+    });
+  }
+
+  async function removePaperFromLibrary(paperId) {
+    revokePaperBlobUrls(paperId);
+    delete state.paperCache[paperId];
+    state.library = state.library.filter((p) => p.id !== paperId);
+    const active = getActiveAttempt();
+    if (active && active.paperId === paperId) clearActiveAttempt();
+    await dbDeletePaper(paperId);
+    renderScopeOptions();
+    renderPapersGrid();
+    renderHfCatalog();
+  }
+
+  function renderHistoryTable() {
+    const history = getHistory();
+    const sec = $('history-section');
+    const tbody = $('history-tbody');
+
+    if (!history.length) {
+      sec.classList.add('hidden');
+      return;
+    }
+
+    sec.classList.remove('hidden');
+    tbody.innerHTML = history
+      .map((item, idx) => {
+        const dateStr = new Date(item.completedAt).toLocaleString(undefined, {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+        const scopeLabel = item.scope === 'ALL' ? 'Full Paper' : shortSection(item.scope);
+        const hasPaperInLib = state.library.some((p) => p.id === item.paperId);
+        return `
+          <tr>
+            <td><strong>${escapeHtml(item.paperTitle)}</strong></td>
+            <td>${escapeHtml(item.mode.toUpperCase())} &bull; ${escapeHtml(scopeLabel)}</td>
+            <td><strong>${item.score.toFixed(1)}</strong> / ${item.maxMarks}</td>
+            <td>${item.accuracy.toFixed(1)}%</td>
+            <td>${formatClock(item.timeTakenSeconds)}</td>
+            <td>${escapeHtml(dateStr)}</td>
+            <td>
+              <button type="button" class="btn btn-outline btn-sm" data-history-idx="${idx}" ${
+          hasPaperInLib ? '' : 'disabled title="Re-import this paper to review questions"'
+        }>Review</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    tbody.querySelectorAll('button[data-history-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-history-idx'));
+        openSavedHistoryReview(history[idx]);
+      });
+    });
+  }
+
+  // ==================== INSTRUCTIONS VIEW ====================
+  function openInstructions(paperId) {
+    const fullPaper = getNormalizedPaper(paperId);
+    if (!fullPaper) return;
+    const scopedPaper = buildScopedPaper(fullPaper, state.selectedScope);
+    if (!scopedPaper.questions.length) {
+      alert(`This paper has no questions in "${state.selectedScope}". Switch Paper Scope to Full Paper.`);
+      return;
+    }
+
+    state.pendingPaper = { paper: scopedPaper, fullSectionCount: fullPaper.sections.length };
+
+    $('inst-paper-title').textContent = scopedPaper.title;
+    $('inst-mode-badge').textContent =
+      state.selectedMode === 'exam' ? 'Exam Mode (Timed)' : 'Practice Mode (Untimed)';
+
+    const totalQ = scopedPaper.questions.length;
+    const marksCorrect = scopedPaper.marksCorrect ?? MARKS_CORRECT;
+    const marksWrong = scopedPaper.marksWrong ?? MARKS_WRONG;
+    const fullMinutes = scopedPaper.durationMinutes || 60;
+    const durationMin =
+      state.selectedScope === 'ALL'
+        ? fullMinutes
+        : Math.max(1, Math.round(fullMinutes / Math.max(1, fullPaper.sections.length || 4)));
+    const maxMarks = totalQ * marksCorrect;
+
+    $('inst-summary-grid').innerHTML = `
+      <div class="inst-stat-box"><span>Questions</span><strong>${totalQ} Questions</strong></div>
+      <div class="inst-stat-box"><span>Maximum Marks</span><strong>${maxMarks} Marks</strong></div>
+      <div class="inst-stat-box"><span>Duration</span><strong>${
+        state.selectedMode === 'exam' ? `${durationMin} Minutes` : 'Untimed'
+      }</strong></div>
+      <div class="inst-stat-box"><span>Marking</span><strong>+${marksCorrect} / &minus;${marksWrong}</strong></div>
+    `;
+
+    switchView('view-instructions');
+  }
+
+  function buildScopedPaper(fullPaper, scope) {
+    if (scope === 'ALL') return fullPaper;
+    const filtered = fullPaper.questions
+      .filter((q) => q.section === scope)
+      .map((q, idx) => ({ ...q, globalNumber: idx + 1 }));
+    return {
+      ...fullPaper,
+      sections: [scope],
+      questions: filtered,
+    };
+  }
+
+  // ==================== START / RESUME EXAM ====================
+  function beginTestFromInstructions() {
+    if (!state.pendingPaper) return;
+    const { paper, fullSectionCount } = state.pendingPaper;
+    const mode = state.selectedMode;
+    const scope = state.selectedScope;
+    const fullMinutes = paper.durationMinutes || 60;
+    const totalSeconds =
+      scope === 'ALL'
+        ? fullMinutes * 60
+        : Math.max(60, Math.round((fullMinutes * 60) / Math.max(1, fullSectionCount || 4)));
+
+    if ($('inst-fullscreen-chk').checked && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+
+    const responses = paper.questions.map(() => ({
+      answer: null,
+      marked: false,
+      visited: false,
+      timeSpent: 0,
+      checkedInPractice: false,
+    }));
+
+    startExamSession({
+      paper,
+      mode,
+      scope,
+      currentIndex: 0,
+      remainingSeconds: totalSeconds,
+      elapsedSeconds: 0,
+      totalSeconds,
+      responses,
+    });
+  }
+
+  function resumeSavedAttempt(paperId) {
+    const saved = getActiveAttempt();
+    if (!saved || saved.paperId !== paperId) return;
+    const fullPaper = getNormalizedPaper(paperId);
+    if (!fullPaper) return;
+    const scopedPaper = buildScopedPaper(fullPaper, saved.scope || 'ALL');
+
+    startExamSession({
+      paper: scopedPaper,
+      mode: saved.mode || 'exam',
+      scope: saved.scope || 'ALL',
+      currentIndex: Math.min(saved.currentIndex || 0, scopedPaper.questions.length - 1),
+      remainingSeconds: saved.remainingSeconds ?? 3600,
+      elapsedSeconds: saved.elapsedSeconds || 0,
+      totalSeconds: saved.totalSeconds || 3600,
+      responses: saved.responses,
+    });
+  }
+
+  function startExamSession(session) {
+    stopTimer();
+    state.exam = {
+      ...session,
+      isPaused: false,
+    };
+
+    state.exam.responses[state.exam.currentIndex].visited = true;
+
+    $('exam-header-title').textContent = state.exam.paper.shortTitle || state.exam.paper.title;
+    $('exam-mode-pill').textContent =
+      state.exam.mode === 'exam' ? 'Exam Mode' : 'Practice Mode';
+    $('timer-label').textContent = state.exam.mode === 'exam' ? 'Time Left' : 'Elapsed';
+    $('btn-check-answer').classList.toggle('hidden', state.exam.mode !== 'practice');
+    $('pause-overlay').classList.add('hidden');
+    $('btn-pause-timer').textContent = 'Pause';
+
+    renderSectionTabs();
+    renderCurrentQuestion();
+    renderPalette();
+    updateTimerDisplay();
+    startTimer();
+    persistActiveAttempt();
+    switchView('view-exam');
+  }
+
+  // ==================== TIMER ====================
+  function startTimer() {
+    stopTimer();
+    state.timerInterval = setInterval(() => {
+      if (!state.exam || state.exam.isPaused) return;
+
+      const curResp = state.exam.responses[state.exam.currentIndex];
+      if (curResp) curResp.timeSpent += 1;
+
+      state.exam.elapsedSeconds += 1;
+
+      if (state.exam.mode === 'exam') {
+        state.exam.remainingSeconds = Math.max(0, state.exam.remainingSeconds - 1);
+        updateTimerDisplay();
+        if (state.exam.remainingSeconds <= 0) {
+          stopTimer();
+          finalizeAndSubmit(true);
+          return;
+        }
+      } else {
+        updateTimerDisplay();
+      }
+
+      $('q-time-spent').textContent = `⏱ ${formatClock(curResp ? curResp.timeSpent : 0)}`;
+
+      if (state.exam.elapsedSeconds % 5 === 0) {
+        persistActiveAttempt();
+      }
+    }, 1000);
+  }
+
+  function stopTimer() {
+    if (state.timerInterval) {
+      clearInterval(state.timerInterval);
+      state.timerInterval = null;
+    }
+  }
+
+  function updateTimerDisplay() {
+    if (!state.exam) return;
+    const box = $('timer-box');
+    const disp = $('timer-display');
+    box.classList.remove('warning', 'critical');
+
+    if (state.exam.mode === 'exam') {
+      const rem = state.exam.remainingSeconds;
+      disp.textContent = formatClock(rem);
+      if (rem <= 120) box.classList.add('critical');
+      else if (rem <= 600) box.classList.add('warning');
+    } else {
+      disp.textContent = formatClock(state.exam.elapsedSeconds);
+    }
+  }
+
+  function togglePause() {
+    if (!state.exam) return;
+    state.exam.isPaused = !state.exam.isPaused;
+    $('pause-overlay').classList.toggle('hidden', !state.exam.isPaused);
+    $('btn-pause-timer').textContent = state.exam.isPaused ? 'Resume' : 'Pause';
+    persistActiveAttempt();
+  }
+
+  // ==================== QUESTION STATUS & NAVIGATION ====================
+  function getQuestionPaletteState(idx) {
+    const r = state.exam.responses[idx];
+    if (!r || !r.visited) return 'not-visited';
+    if (r.marked && r.answer !== null) return 'answered-marked';
+    if (r.marked && r.answer === null) return 'marked';
+    if (r.answer !== null) return 'answered';
+    return 'not-answered';
+  }
+
+  function goToQuestion(idx) {
+    if (!state.exam) return;
+    const total = state.exam.paper.questions.length;
+    if (idx < 0 || idx >= total) return;
+
+    state.exam.currentIndex = idx;
+    state.exam.responses[idx].visited = true;
+
+    renderSectionTabs();
+    renderCurrentQuestion();
+    renderPalette();
+    persistActiveAttempt();
+    $('question-scroll-body').scrollTop = 0;
+    $('palette-sidebar').classList.remove('open');
+  }
+
+  function switchSection(sectionName) {
+    if (!state.exam) return;
+    const firstIdx = state.exam.paper.questions.findIndex((q) => q.section === sectionName);
+    if (firstIdx !== -1) goToQuestion(firstIdx);
+  }
+
+  function selectOption(optIndex) {
+    if (!state.exam) return;
+    const resp = state.exam.responses[state.exam.currentIndex];
+    resp.answer = optIndex;
+    resp.visited = true;
+    resp.checkedInPractice = false;
+    renderCurrentQuestion();
+    renderSectionTabs();
+    renderPalette();
+    persistActiveAttempt();
+  }
+
+  function clearResponse() {
+    if (!state.exam) return;
+    const resp = state.exam.responses[state.exam.currentIndex];
+    resp.answer = null;
+    resp.marked = false;
+    resp.checkedInPractice = false;
+    renderCurrentQuestion();
+    renderSectionTabs();
+    renderPalette();
+    persistActiveAttempt();
+  }
+
+  function saveAndNext() {
+    if (!state.exam) return;
+    const idx = state.exam.currentIndex;
+    const resp = state.exam.responses[idx];
+    if (resp.answer !== null) resp.marked = false;
+
+    const total = state.exam.paper.questions.length;
+    if (idx < total - 1) {
+      goToQuestion(idx + 1);
+    } else {
+      renderSectionTabs();
+      renderPalette();
+      openSubmitModal();
+    }
+  }
+
+  function markForReviewAndNext() {
+    if (!state.exam) return;
+    const idx = state.exam.currentIndex;
+    state.exam.responses[idx].marked = true;
+    state.exam.responses[idx].visited = true;
+
+    const total = state.exam.paper.questions.length;
+    if (idx < total - 1) {
+      goToQuestion(idx + 1);
+    } else {
+      renderSectionTabs();
+      renderPalette();
+    }
+  }
+
+  function checkPracticeAnswer() {
+    if (!state.exam || state.exam.mode !== 'practice') return;
+    const resp = state.exam.responses[state.exam.currentIndex];
+    resp.checkedInPractice = true;
+    renderPracticeFeedback();
+  }
+
+  // ==================== RENDERING ACTIVE EXAM ====================
+  function renderSectionTabs() {
+    const container = $('section-tabs');
+    const currentQ = state.exam.paper.questions[state.exam.currentIndex];
+
+    container.innerHTML = state.exam.paper.sections
+      .map((secName) => {
+        const secIndices = [];
+        state.exam.paper.questions.forEach((q, i) => {
+          if (q.section === secName) secIndices.push(i);
+        });
+        const answeredCount = secIndices.filter(
+          (i) => state.exam.responses[i].answer !== null
+        ).length;
+        const isActive = currentQ.section === secName;
+
+        return `
+          <button type="button" class="section-tab ${isActive ? 'active' : ''}" data-section="${escapeHtml(secName)}">
+            <span>${escapeHtml(shortSection(secName))}</span>
+            <span class="sec-count">${answeredCount}/${secIndices.length}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    container.querySelectorAll('.section-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchSection(btn.getAttribute('data-section')));
+    });
+  }
+
+  function renderCurrentQuestion() {
+    const idx = state.exam.currentIndex;
+    const q = state.exam.paper.questions[idx];
+    const resp = state.exam.responses[idx];
+    const total = state.exam.paper.questions.length;
+
+    $('q-number-label').textContent = `Question No. ${q.questionNumber}`;
+    $('q-global-label').textContent = `(#${q.globalNumber} of ${total})`;
+    $('q-section-chip').textContent = shortSection(q.section);
+    $('q-time-spent').textContent = `⏱ ${formatClock(resp.timeSpent)}`;
+
+    const marksPos = $('marking-pos-badge');
+    const marksNeg = $('marking-neg-badge');
+    if (marksPos) marksPos.textContent = `+${state.exam.paper.marksCorrect}`;
+    if (marksNeg) marksNeg.textContent = `−${state.exam.paper.marksWrong}`;
+
+    const passageContainer = $('passage-container');
+    if (q.passage) {
+      passageContainer.classList.remove('hidden');
+      $('passage-text').innerHTML = formatPassageHtml(q.passage);
+    } else {
+      passageContainer.classList.add('hidden');
+    }
+
+    $('question-text').textContent = q.questionText;
+
+    const diagWrap = $('question-diagram-wrap');
+    const diagImg = $('question-diagram-img');
+    if (q.diagram) {
+      diagWrap.classList.remove('hidden');
+      diagImg.src = q.diagram;
+    } else {
+      diagWrap.classList.add('hidden');
+      diagImg.removeAttribute('src');
+    }
+
+    const letters = ['A', 'B', 'C', 'D'];
+    const optionsEl = $('options-list');
+    optionsEl.innerHTML = q.options
+      .map((opt, oIdx) => {
+        const isSelected = resp.answer === opt.index;
+        const textHtml = opt.text ? `<span>${escapeHtml(opt.text)}</span>` : '';
+        const imgHtml = opt.diagram
+          ? `<div class="option-diagram-wrap"><img class="option-diagram-img" src="${escapeHtml(opt.diagram)}" alt="Option ${opt.index}" /></div>`
+          : '';
+
+        return `
+          <button type="button" class="option-card ${isSelected ? 'selected' : ''}" data-opt-index="${opt.index}" role="radio" aria-checked="${isSelected}">
+            <span class="option-index">${letters[oIdx] || opt.index}</span>
+            <div class="option-body">
+              ${textHtml}
+              ${imgHtml}
+            </div>
+            <span class="option-kbd">${opt.index}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    optionsEl.querySelectorAll('.option-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        selectOption(Number(card.getAttribute('data-opt-index')));
+      });
+    });
+
+    $('btn-prev-q').disabled = idx === 0;
+    $('btn-save-next').textContent = idx === total - 1 ? 'Save & Finish' : 'Save & Next →';
+
+    renderPracticeFeedback();
+  }
+
+  function renderPracticeFeedback() {
+    const box = $('practice-feedback');
+    if (!state.exam || state.exam.mode !== 'practice') {
+      box.classList.add('hidden');
+      return;
+    }
+
+    const q = state.exam.paper.questions[state.exam.currentIndex];
+    const resp = state.exam.responses[state.exam.currentIndex];
+    if (!resp.checkedInPractice) {
+      box.classList.add('hidden');
+      return;
+    }
+
+    const correctOpt = q.options.find((o) => o.index === q.correctOption);
+    const correctLabel = `Option ${q.correctOption}${correctOpt && correctOpt.text ? ` (${correctOpt.text})` : ''}`;
+
+    const noteText = q.explanation || q.diagramDescription;
+    box.classList.remove('hidden', 'correct', 'wrong');
+    if (resp.answer === q.correctOption) {
+      box.classList.add('correct');
+      box.innerHTML = `<strong>Correct!</strong> ${escapeHtml(correctLabel)} is the right answer.${
+        noteText ? `<br><small>${escapeHtml(noteText)}</small>` : ''
+      }`;
+    } else {
+      box.classList.add('wrong');
+      const userMsg = resp.answer === null ? 'Not attempted.' : `You chose Option ${resp.answer}.`;
+      box.innerHTML = `<strong>Incorrect.</strong> ${escapeHtml(userMsg)} Correct answer: <strong>${escapeHtml(
+        correctLabel
+      )}</strong>.${
+        noteText ? `<br><small>${escapeHtml(noteText)}</small>` : ''
+      }`;
+    }
+  }
+
+  function renderPalette() {
+    const questions = state.exam.paper.questions;
+    const currentQ = questions[state.exam.currentIndex];
+
+    const counts = {
+      answered: 0,
+      'not-answered': 0,
+      'not-visited': 0,
+      marked: 0,
+      'answered-marked': 0,
+    };
+
+    questions.forEach((_, idx) => {
+      counts[getQuestionPaletteState(idx)] += 1;
+    });
+
+    $('count-answered').textContent = counts.answered;
+    $('count-not-answered').textContent = counts['not-answered'];
+    $('count-not-visited').textContent = counts['not-visited'];
+    $('count-marked').textContent = counts.marked;
+    $('count-answered-marked').textContent = counts['answered-marked'];
+
+    $('palette-section-title').textContent = shortSection(currentQ.section);
+
+    const grid = $('palette-grid');
+    const sectionItems = [];
+    questions.forEach((q, idx) => {
+      if (q.section === currentQ.section) {
+        sectionItems.push({ q, idx });
+      }
+    });
+
+    grid.innerHTML = sectionItems
+      .map(({ q, idx }) => {
+        const st = getQuestionPaletteState(idx);
+        const isCurrent = idx === state.exam.currentIndex;
+        return `
+          <button type="button" class="q-badge state-${st} ${isCurrent ? 'current' : ''}" data-q-idx="${idx}" title="Question ${q.questionNumber}">
+            ${q.questionNumber}
+          </button>
+        `;
+      })
+      .join('');
+
+    grid.querySelectorAll('.q-badge').forEach((btn) => {
+      btn.addEventListener('click', () => goToQuestion(Number(btn.getAttribute('data-q-idx'))));
+    });
+  }
+
+  // ==================== MODALS ====================
+  function openSubmitModal() {
+    if (!state.exam) return;
+    const rows = state.exam.paper.sections.map((secName) => {
+      const indices = [];
+      state.exam.paper.questions.forEach((q, i) => {
+        if (q.section === secName) indices.push(i);
+      });
+      let answered = 0;
+      let marked = 0;
+      let notVisited = 0;
+      indices.forEach((i) => {
+        const st = getQuestionPaletteState(i);
+        if (st === 'answered' || st === 'answered-marked') answered += 1;
+        if (st === 'marked' || st === 'answered-marked') marked += 1;
+        if (st === 'not-visited') notVisited += 1;
+      });
+      const unanswered = indices.length - answered;
+      return `
+        <tr>
+          <td><strong>${escapeHtml(shortSection(secName))}</strong></td>
+          <td>${indices.length}</td>
+          <td>${answered}</td>
+          <td>${unanswered}</td>
+          <td>${marked}</td>
+          <td>${notVisited}</td>
+        </tr>
+      `;
+    });
+
+    $('submit-summary-table').innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Section</th>
+            <th>Total</th>
+            <th>Answered</th>
+            <th>Unanswered</th>
+            <th>Marked</th>
+            <th>Not Visited</th>
+          </tr>
+        </thead>
+        <tbody>${rows.join('')}</tbody>
+      </table>
+    `;
+
+    $('modal-submit').classList.remove('hidden');
+  }
+
+  function openQuestionPaperModal() {
+    if (!state.exam) return;
+    const currentSec = state.exam.paper.questions[state.exam.currentIndex].section;
+    $('modal-qpaper-title').textContent = `Question Paper — ${shortSection(currentSec)}`;
+
+    const itemsHtml = state.exam.paper.questions
+      .map((q, idx) => ({ q, idx }))
+      .filter(({ q }) => q.section === currentSec)
+      .map(({ q, idx }) => {
+        const st = getQuestionPaletteState(idx);
+        return `
+          <div class="qpaper-item" data-jump-idx="${idx}">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <strong>Q${q.questionNumber}.</strong>
+              <span class="q-badge sm state-${st}">${q.questionNumber}</span>
+            </div>
+            <div style="font-size:0.9rem;color:var(--text-muted);">${escapeHtml(q.questionText)}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    $('modal-qpaper-body').innerHTML = itemsHtml;
+    $('modal-qpaper-body')
+      .querySelectorAll('.qpaper-item')
+      .forEach((el) => {
+        el.addEventListener('click', () => {
+          $('modal-qpaper').classList.add('hidden');
+          goToQuestion(Number(el.getAttribute('data-jump-idx')));
+        });
+      });
+
+    $('modal-qpaper').classList.remove('hidden');
+  }
+
+  function openLightbox(src) {
+    if (!src) return;
+    $('lightbox-img').src = src;
+    $('modal-lightbox').classList.remove('hidden');
+  }
+
+  // ==================== SCORING & RESULTS ====================
+  function finalizeAndSubmit(autoSubmitted = false) {
+    if (!state.exam) return;
+    stopTimer();
+    $('modal-submit').classList.add('hidden');
+
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+
+    const { paper, mode, scope, elapsedSeconds, responses } = state.exam;
+    const resultRecord = computeResultsRecord({
+      paper,
+      mode,
+      scope,
+      timeTakenSeconds: elapsedSeconds,
+      responses,
+      autoSubmitted,
+    });
+
+    saveToHistory(resultRecord);
+    clearActiveAttempt();
+    state.exam = null;
+
+    renderResultsView(paper, resultRecord);
+    renderHistoryTable();
+    renderPapersGrid();
+  }
+
+  function computeResultsRecord({ paper, mode, scope, timeTakenSeconds, responses, autoSubmitted }) {
+    const marksCorrect = paper.marksCorrect ?? MARKS_CORRECT;
+    const marksWrong = paper.marksWrong ?? MARKS_WRONG;
+    let correct = 0;
+    let wrong = 0;
+    let unattempted = 0;
+
+    const sectionStats = {};
+    paper.sections.forEach((s) => {
+      sectionStats[s] = {
+        section: s,
+        total: 0,
+        attempted: 0,
+        correct: 0,
+        wrong: 0,
+        timeSpent: 0,
+        score: 0,
+      };
+    });
+
+    paper.questions.forEach((q, idx) => {
+      const r = responses[idx] || { answer: null, marked: false, timeSpent: 0 };
+      const st = sectionStats[q.section];
+      st.total += 1;
+      st.timeSpent += r.timeSpent || 0;
+
+      if (r.answer === null || r.answer === undefined) {
+        unattempted += 1;
+      } else if (r.answer === q.correctOption) {
+        correct += 1;
+        st.attempted += 1;
+        st.correct += 1;
+        st.score += marksCorrect;
+      } else {
+        wrong += 1;
+        st.attempted += 1;
+        st.wrong += 1;
+        st.score -= marksWrong;
+      }
+    });
+
+    const totalQ = paper.questions.length;
+    const maxMarks = totalQ * marksCorrect;
+    const attempted = correct + wrong;
+    const score = correct * marksCorrect - wrong * marksWrong;
+    const accuracy = attempted ? (correct / attempted) * 100 : 0;
+
+    return {
+      id: `res_${Date.now()}`,
+      paperId: paper.id,
+      paperTitle: paper.title,
+      mode,
+      scope,
+      marksCorrect,
+      marksWrong,
+      autoSubmitted: Boolean(autoSubmitted),
+      completedAt: Date.now(),
+      timeTakenSeconds,
+      totalQuestions: totalQ,
+      maxMarks,
+      attempted,
+      correct,
+      wrong,
+      unattempted,
+      score,
+      accuracy,
+      sectionBreakdown: paper.sections.map((s) => sectionStats[s]),
+      responses,
+    };
+  }
+
+  function openSavedHistoryReview(historyItem) {
+    const fullPaper = getNormalizedPaper(historyItem.paperId);
+    if (!fullPaper) {
+      alert('Please re-import this paper folder or ZIP to inspect its questions.');
+      return;
+    }
+    const scopedPaper = buildScopedPaper(fullPaper, historyItem.scope || 'ALL');
+    renderResultsView(scopedPaper, historyItem);
+  }
+
+  function renderResultsView(paper, result) {
+    state.lastReviewedResult = { paper, result };
+    state.reviewFilterStatus = 'all';
+    state.reviewFilterSection = 'ALL';
+
+    const marksCorrect = result.marksCorrect ?? paper.marksCorrect ?? MARKS_CORRECT;
+    const marksWrong = result.marksWrong ?? paper.marksWrong ?? MARKS_WRONG;
+
+    $('res-paper-title').textContent = paper.title;
+    $('res-subtitle').textContent = `${result.mode === 'exam' ? 'Exam Mode' : 'Practice Mode'} • ${
+      result.scope === 'ALL' ? 'Full Paper' : shortSection(result.scope)
+    }${result.autoSubmitted ? ' • Auto-Submitted on Time Up' : ''}`;
+
+    const resMarkingNote = $('res-marking-note');
+    if (resMarkingNote) {
+      resMarkingNote.innerHTML = `Marking: +${marksCorrect} correct, &minus;${marksWrong} wrong`;
+    }
+
+    const pctScore = result.maxMarks ? Math.max(0, (result.score / result.maxMarks) * 100) : 0;
+
+    $('results-kpis').innerHTML = `
+      <div class="kpi-card accent">
+        <div class="kpi-label">Total Score</div>
+        <div class="kpi-value">${result.score.toFixed(1)} <small style="font-size:0.9rem;font-weight:500;">/ ${result.maxMarks}</small></div>
+        <div class="kpi-sub">${pctScore.toFixed(1)}% of max marks</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Accuracy</div>
+        <div class="kpi-value">${result.accuracy.toFixed(1)}%</div>
+        <div class="kpi-sub">${result.attempted} attempted of ${result.totalQuestions}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Correct / Wrong</div>
+        <div class="kpi-value"><span style="color:var(--success)">${result.correct}</span> / <span style="color:var(--danger)">${result.wrong}</span></div>
+        <div class="kpi-sub">${result.unattempted} unattempted</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Time Taken</div>
+        <div class="kpi-value">${formatClock(result.timeTakenSeconds)}</div>
+        <div class="kpi-sub">Avg ${
+          result.totalQuestions ? Math.round(result.timeTakenSeconds / result.totalQuestions) : 0
+        }s per question</div>
+      </div>
+    `;
+
+    $('res-section-tbody').innerHTML = result.sectionBreakdown
+      .map((s) => {
+        const acc = s.attempted ? ((s.correct / s.attempted) * 100).toFixed(1) : '0.0';
+        return `
+          <tr>
+            <td><strong>${escapeHtml(shortSection(s.section))}</strong></td>
+            <td>${s.total}</td>
+            <td>${s.attempted}</td>
+            <td style="color:var(--success);font-weight:700;">${s.correct}</td>
+            <td style="color:var(--danger);font-weight:700;">${s.wrong}</td>
+            <td>${acc}%</td>
+            <td>${formatClock(s.timeSpent)}</td>
+            <td><strong>${s.score.toFixed(1)}</strong> / ${s.total * marksCorrect}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    $('res-section-bars').innerHTML = result.sectionBreakdown
+      .map((s) => {
+        const maxSec = s.total * marksCorrect;
+        const pct = maxSec ? Math.max(0, Math.min(100, (s.score / maxSec) * 100)) : 0;
+        return `
+          <div class="bar-card">
+            <div class="bar-head">
+              <span>${escapeHtml(shortSection(s.section))}</span>
+              <span>${s.score.toFixed(1)} / ${maxSec}</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill" style="width:${pct.toFixed(1)}%"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const secSelect = $('review-section-filter');
+    secSelect.innerHTML = `<option value="ALL">All Sections</option>${paper.sections
+      .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(shortSection(s))}</option>`)
+      .join('')}`;
+    secSelect.value = 'ALL';
+
+    document.querySelectorAll('#review-status-filters .filter-pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-filter') === 'all');
+    });
+
+    renderReviewList();
+    switchView('view-results');
+  }
+
+  function renderReviewList() {
+    if (!state.lastReviewedResult) return;
+    const { paper, result } = state.lastReviewedResult;
+    const marksCorrect = result.marksCorrect ?? paper.marksCorrect ?? MARKS_CORRECT;
+    const marksWrong = result.marksWrong ?? paper.marksWrong ?? MARKS_WRONG;
+    const statusFilter = state.reviewFilterStatus;
+    const sectionFilter = state.reviewFilterSection;
+
+    const filtered = paper.questions
+      .map((q, idx) => {
+        const r = result.responses[idx] || { answer: null, marked: false, timeSpent: 0 };
+        let outcome = 'unattempted';
+        if (r.answer !== null && r.answer !== undefined) {
+          outcome = r.answer === q.correctOption ? 'correct' : 'wrong';
+        }
+        return { q, r, outcome };
+      })
+      .filter(({ q, r, outcome }) => {
+        if (sectionFilter !== 'ALL' && q.section !== sectionFilter) return false;
+        if (statusFilter === 'all') return true;
+        if (statusFilter === 'marked') return Boolean(r.marked);
+        return outcome === statusFilter;
+      });
+
+    const listEl = $('review-list');
+    if (!filtered.length) {
+      listEl.innerHTML = `<p class="muted" style="padding:16px 0;">No questions match the selected filters.</p>`;
+      return;
+    }
+
+    const letters = ['A', 'B', 'C', 'D'];
+    listEl.innerHTML = filtered
+      .map(({ q, r, outcome }) => {
+        const badgeText =
+          outcome === 'correct'
+            ? `Correct (+${marksCorrect})`
+            : outcome === 'wrong'
+            ? `Incorrect (−${marksWrong})`
+            : 'Unattempted (0)';
+
+        const optsHtml = q.options
+          .map((opt, oIdx) => {
+            const isCorrect = opt.index === q.correctOption;
+            const isUser = r.answer === opt.index;
+            let cls = 'rev-opt';
+            if (isCorrect) cls += ' opt-correct';
+            else if (isUser && !isCorrect) cls += ' opt-user-wrong';
+
+            return `
+              <div class="${cls}">
+                <strong>${letters[oIdx] || opt.index}.</strong>
+                <div style="flex:1;">
+                  ${opt.text ? `<span>${escapeHtml(opt.text)}</span>` : ''}
+                  ${
+                    opt.diagram
+                      ? `<div class="option-diagram-wrap" style="margin-top:4px;"><img class="option-diagram-img" src="${escapeHtml(opt.diagram)}" alt="Option ${opt.index}" /></div>`
+                      : ''
+                  }
+                </div>
+                ${isCorrect ? '<span title="Correct Answer">✓</span>' : ''}
+                ${isUser && !isCorrect ? '<span title="Your Answer">✗</span>' : ''}
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <article class="review-card is-${outcome}">
+            <div class="review-card-head">
+              <div>
+                <strong>${escapeHtml(shortSection(q.section))} &bull; Q${q.questionNumber}</strong>
+                <span class="muted" style="margin-left:8px;">(#${q.globalNumber} &bull; Time: ${formatClock(
+          r.timeSpent || 0
+        )}${r.marked ? ' &bull; Marked' : ''})</span>
+              </div>
+              <span class="status-badge ${outcome}">${badgeText}</span>
+            </div>
+
+            ${
+              q.passage
+                ? `<div class="passage-box"><div class="passage-header">Passage</div><div class="passage-content">${formatPassageHtml(
+                    q.passage
+                  )}</div></div>`
+                : ''
+            }
+
+            <div class="question-text" style="font-size:0.96rem;">${escapeHtml(q.questionText)}</div>
+
+            ${
+              q.diagram
+                ? `<div class="diagram-wrap"><img class="diagram-img review-zoom-img" src="${escapeHtml(
+                    q.diagram
+                  )}" alt="Question Diagram" /></div>`
+                : ''
+            }
+
+            <div class="review-options">${optsHtml}</div>
+
+            ${
+              q.explanation || q.diagramDescription
+                ? `<div class="diagram-note"><strong>Explanation / Note:</strong> ${escapeHtml(
+                    q.explanation || q.diagramDescription
+                  )}</div>`
+                : ''
+            }
+          </article>
+        `;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.review-zoom-img').forEach((img) => {
+      img.addEventListener('click', () => openLightbox(img.src));
+    });
+  }
+
+  // ==================== EVENT LISTENERS ====================
+  function bindEvents() {
+    $('btn-theme-home').addEventListener('click', toggleTheme);
+    $('btn-theme-exam').addEventListener('click', toggleTheme);
+
+    document.querySelectorAll('.seg-btn[data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.seg-btn[data-mode]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.selectedMode = btn.getAttribute('data-mode');
+      });
+    });
+
+    $('section-scope-select').addEventListener('change', (e) => {
+      state.selectedScope = e.target.value;
+    });
+
+    // File / Folder / ZIP / URL Importers
+    $('folder-input').addEventListener('change', (e) => {
+      handleFileListImport(e.target.files, 'folder_paper');
+      e.target.value = '';
+    });
+
+    $('zip-input').addEventListener('change', (e) => {
+      handleFileListImport(e.target.files, 'zip_paper');
+      e.target.value = '';
+    });
+
+    $('custom-json-input').addEventListener('change', (e) => {
+      handleFileListImport(e.target.files, 'json_paper');
+      e.target.value = '';
+    });
+
+    $('btn-url-import').addEventListener('click', () => {
+      handleUrlImport($('url-import-input').value);
+    });
+
+    $('url-import-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleUrlImport($('url-import-input').value);
+      }
+    });
+
+    // Drag & Drop Zone
+    const dropzone = $('paper-dropzone');
+    ['dragenter', 'dragover'].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.add('drag-over');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('drag-over');
+      });
+    });
+    dropzone.addEventListener('drop', handleDropEvent);
+
+    $('btn-clear-library').addEventListener('click', async () => {
+      if (confirm('Remove all imported papers from this browser? Your attempt history will stay unless cleared separately.')) {
+        state.library.forEach((p) => revokePaperBlobUrls(p.id));
+        state.paperCache = {};
+        state.library = [];
+        clearActiveAttempt();
+        await dbClearPapers();
+        renderScopeOptions();
+        renderPapersGrid();
+        renderHfCatalog();
+        renderHistoryTable();
+      }
+    });
+
+    $('btn-hf-catalog').addEventListener('click', () => {
+      loadHfCatalog($('hf-repo-input').value);
+    });
+
+    $('hf-repo-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        loadHfCatalog($('hf-repo-input').value);
+      }
+    });
+
+    $('hf-search-input').addEventListener('input', (e) => {
+      state.hfSearch = e.target.value;
+      renderHfCatalog();
+    });
+
+    $('btn-clear-history').addEventListener('click', () => {
+      if (confirm('Clear all saved attempt history from this browser?')) {
+        localStorage.removeItem(STORAGE_KEYS.HISTORY);
+        renderHistoryTable();
+        renderPapersGrid();
+      }
+    });
+
+    // Instructions
+    $('btn-back-to-home').addEventListener('click', () => switchView('view-home'));
+    $('btn-begin-test').addEventListener('click', beginTestFromInstructions);
+
+    // Exam controls
+    $('btn-prev-q').addEventListener('click', () => goToQuestion(state.exam.currentIndex - 1));
+    $('btn-save-next').addEventListener('click', saveAndNext);
+    $('btn-mark-review').addEventListener('click', markForReviewAndNext);
+    $('btn-clear-response').addEventListener('click', clearResponse);
+    $('btn-check-answer').addEventListener('click', checkPracticeAnswer);
+    $('btn-pause-timer').addEventListener('click', togglePause);
+    $('btn-resume-timer').addEventListener('click', togglePause);
+    $('btn-submit-exam').addEventListener('click', openSubmitModal);
+    $('btn-confirm-submit').addEventListener('click', () => finalizeAndSubmit(false));
+    $('btn-question-paper').addEventListener('click', openQuestionPaperModal);
+
+    // Mobile palette toggle
+    $('btn-palette-toggle').addEventListener('click', () => {
+      $('palette-sidebar').classList.add('open');
+    });
+    $('btn-close-palette').addEventListener('click', () => {
+      $('palette-sidebar').classList.remove('open');
+    });
+
+    // Image lightbox
+    $('question-diagram-img').addEventListener('click', (e) => openLightbox(e.target.src));
+
+    // Modals close buttons & backdrop clicks
+    document.querySelectorAll('[data-close]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $(btn.getAttribute('data-close')).classList.add('hidden');
+      });
+    });
+
+    document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) backdrop.classList.add('hidden');
+      });
+    });
+
+    // Results actions & filters
+    $('btn-results-home').addEventListener('click', () => switchView('view-home'));
+    $('btn-retake-test').addEventListener('click', () => {
+      if (state.lastReviewedResult) {
+        state.selectedScope = state.lastReviewedResult.result.scope || 'ALL';
+        state.selectedMode = state.lastReviewedResult.result.mode || 'exam';
+        openInstructions(state.lastReviewedResult.paper.id);
+      }
+    });
+
+    document.querySelectorAll('#review-status-filters .filter-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        document
+          .querySelectorAll('#review-status-filters .filter-pill')
+          .forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        state.reviewFilterStatus = pill.getAttribute('data-filter');
+        renderReviewList();
+      });
+    });
+
+    $('review-section-filter').addEventListener('change', (e) => {
+      state.reviewFilterSection = e.target.value;
+      renderReviewList();
+    });
+
+    // Keyboard shortcuts during active exam
+    document.addEventListener('keydown', (e) => {
+      if (!$('view-exam').classList.contains('active') || !state.exam || state.exam.isPaused) return;
+      if (
+        !$('modal-submit').classList.contains('hidden') ||
+        !$('modal-qpaper').classList.contains('hidden') ||
+        !$('modal-lightbox').classList.contains('hidden')
+      ) {
+        if (e.key === 'Escape') {
+          document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
+        }
+        return;
+      }
+
+      if (['1', '2', '3', '4'].includes(e.key)) {
+        e.preventDefault();
+        selectOption(Number(e.key));
+      } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+        if (document.activeElement && document.activeElement.tagName === 'BUTTON') return;
+        e.preventDefault();
+        saveAndNext();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goToQuestion(state.exam.currentIndex - 1);
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        markForReviewAndNext();
+      } else if (e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        clearResponse();
+      }
+    });
+  }
+
+  // ==================== BOOTSTRAP ====================
+  document.addEventListener('DOMContentLoaded', () => {
+    initTheme();
+    bindEvents();
+    initHome();
+  });
+})();

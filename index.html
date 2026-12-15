@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SSC CHSL Tier-I Mock Test Portal</title>
+  <meta name="description" content="Free offline-capable SSC CHSL Tier-I Computer-Based Mock Test simulator with previous-year shifts, timed exam mode, practice mode, section analytics, and solutions review." />
+  <meta property="og:title" content="SSC CHSL Tier-I Mock Test Portal" />
+  <meta property="og:description" content="Practice real SSC CHSL Tier-I previous-year shifts with an authentic CBT interface, timer, question palette, and instant score analytics." />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231d4ed8'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='Arial,sans-serif' font-weight='800' font-size='22'%3ECHSL%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- ======================== HOME / PAPER LOBBY ======================== -->
+  <div id="view-home" class="view active">
+    <header class="home-topbar">
+      <div class="container home-topbar-inner">
+        <div class="brand">
+          <div class="brand-badge" aria-hidden="true">CHSL</div>
+          <div>
+            <h1 class="brand-title">SSC CHSL Tier-I Mock Test Portal</h1>
+            <p class="brand-subtitle">100% Client-Side CBT Simulator &bull; Offline Browser Library</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" id="btn-theme-home" class="btn btn-ghost btn-sm" aria-label="Toggle dark mode">
+            <span class="theme-icon">🌙</span> <span class="theme-text">Dark</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container home-main">
+      <!-- Exam Pattern & Mode Config Banner -->
+      <section class="hero-panel">
+        <div class="hero-copy">
+          <span class="pill-tag">Official Pattern CBT</span>
+          <h2>Practice Previous Year Shifts Like the Real Exam</h2>
+          <p>
+            Timed 60-minute full tests (100 questions) or single-section drills across English Language,
+            General Intelligence, Quantitative Aptitude, and General Awareness.
+          </p>
+          <div class="spec-chips">
+            <span class="spec-chip"><strong>+2.00</strong> Correct</span>
+            <span class="spec-chip"><strong>&minus;0.50</strong> Negative Marking</span>
+            <span class="spec-chip"><strong>60 Min</strong> Full Test</span>
+            <span class="spec-chip"><strong>200</strong> Max Marks</span>
+          </div>
+        </div>
+
+        <div class="mode-config-card">
+          <h3>Test Settings</h3>
+          <div class="config-group">
+            <span class="config-label">Mode</span>
+            <div class="segmented-control" role="group" aria-label="Test Mode">
+              <button type="button" class="seg-btn active" data-mode="exam">
+                <strong>Exam Mode</strong>
+                <small>Timed &bull; Solutions after submit</small>
+              </button>
+              <button type="button" class="seg-btn" data-mode="practice">
+                <strong>Practice Mode</strong>
+                <small>Untimed &bull; Instant answer check</small>
+              </button>
+            </div>
+          </div>
+
+          <div class="config-group">
+            <label class="config-label" for="section-scope-select">Paper Scope</label>
+            <select id="section-scope-select" class="select-input">
+              <option value="ALL">Full Paper (100 Questions &bull; 60 Mins)</option>
+              <option value="English Language (Basic Knowledge)">Section 1: English Language (25 Q &bull; 15 Mins)</option>
+              <option value="General Intelligence">Section 2: General Intelligence (25 Q &bull; 15 Mins)</option>
+              <option value="Quantitative Aptitude (Basic Arithmetic Skill)">Section 3: Quantitative Aptitude (25 Q &bull; 15 Mins)</option>
+              <option value="General Awareness">Section 4: General Awareness (25 Q &bull; 15 Mins)</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Import Papers Dropzone (100% Client-Side) -->
+      <section id="paper-dropzone" class="dropzone-card" aria-label="Import Processed Paper">
+        <div class="dropzone-main">
+          <div class="dropzone-icon" aria-hidden="true">📂</div>
+          <div class="dropzone-copy">
+            <h2>Load a Processed Paper</h2>
+            <p class="muted">
+              Drag &amp; drop a downloaded <strong>.zip</strong>, a paper <strong>folder</strong> (with <code>questions.json</code> + <code>diagrams/</code>), or a <code>questions.json</code> file. Everything stays saved locally in your browser.
+            </p>
+          </div>
+          <div class="dropzone-actions">
+            <label class="btn btn-primary">
+              <input type="file" id="zip-input" accept=".zip,application/zip" multiple hidden />
+              + Choose .ZIP
+            </label>
+            <label class="btn btn-outline">
+              <input type="file" id="folder-input" webkitdirectory directory multiple hidden />
+              + Choose Folder
+            </label>
+            <label class="btn btn-outline">
+              <input type="file" id="custom-json-input" accept=".json,application/json" hidden />
+              + Choose JSON
+            </label>
+          </div>
+        </div>
+
+        <div class="dropzone-url-row">
+          <input
+            type="url"
+            id="url-import-input"
+            class="url-input"
+            placeholder="Or paste a direct CORS-enabled URL to a .zip or questions.json..."
+            aria-label="Paper URL"
+          />
+          <button type="button" id="btn-url-import" class="btn btn-outline btn-sm">Load URL</button>
+        </div>
+
+        <div id="import-status" class="import-status hidden" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Papers Grid -->
+      <section class="section-block">
+        <div class="section-heading">
+          <div>
+            <h2>Your Paper Library</h2>
+            <p class="muted">Imported papers are saved offline in your browser's IndexedDB.</p>
+          </div>
+          <div class="topbar-actions">
+            <button type="button" id="btn-clear-library" class="btn btn-ghost btn-sm text-danger hidden">
+              Clear Library
+            </button>
+            <span id="papers-count-badge" class="pill-count">0 Papers Loaded</span>
+          </div>
+        </div>
+
+        <div id="library-empty" class="empty-library-card">
+          <h3>No papers loaded yet</h3>
+          <p class="muted">
+            Download a processed paper pack (<code>.zip</code> or folder) and drop it in the box above to start practicing. You can even drop an entire parent folder containing multiple shifts at once.
+          </p>
+        </div>
+
+        <div id="papers-grid" class="papers-grid"></div>
+      </section>
+
+      <!-- Hugging Face Dataset Catalog -->
+      <section class="section-block card-surface" aria-label="Hugging Face Paper Catalog">
+        <div class="section-heading">
+          <div>
+            <h2>Download Papers from Hugging Face</h2>
+            <p class="muted">Fetch hosted <code>.zip</code> paper packs directly in your browser (just like Transformers.js) or download manually.</p>
+          </div>
+          <a id="hf-open-repo-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-sm hidden">
+            Open Dataset &#8599;
+          </a>
+        </div>
+
+        <div class="hf-controls-row">
+          <input
+            type="text"
+            id="hf-repo-input"
+            class="url-input"
+            placeholder="Hugging Face dataset repo (e.g. username/ssc-chsl-papers or full dataset URL)"
+            aria-label="Hugging Face dataset repository"
+          />
+          <button type="button" id="btn-hf-catalog" class="btn btn-primary btn-sm">Load Catalog</button>
+          <input
+            type="search"
+            id="hf-search-input"
+            class="url-input hf-search hidden"
+            placeholder="Filter shifts..."
+            aria-label="Filter catalog shifts"
+          />
+        </div>
+
+        <div id="hf-catalog-status" class="import-status hidden" role="status" aria-live="polite"></div>
+        <div id="hf-catalog-grid" class="hf-catalog-grid"></div>
+      </section>
+
+      <!-- Attempt History -->
+      <section id="history-section" class="section-block hidden">
+        <div class="section-heading">
+          <div>
+            <h2>Recent Attempts</h2>
+            <p class="muted">Saved locally in your browser.</p>
+          </div>
+          <button type="button" id="btn-clear-history" class="btn btn-ghost btn-sm text-danger">Clear History</button>
+        </div>
+        <div class="history-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Paper</th>
+                <th>Mode / Scope</th>
+                <th>Score</th>
+                <th>Accuracy</th>
+                <th>Time Taken</th>
+                <th>Date</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ======================== INSTRUCTIONS VIEW ======================== -->
+  <div id="view-instructions" class="view">
+    <header class="cbt-header">
+      <div class="cbt-header-left">
+        <button type="button" id="btn-back-to-home" class="btn btn-ghost btn-sm">&larr; Back</button>
+        <span class="header-divider"></span>
+        <strong id="inst-paper-title">Exam Instructions</strong>
+      </div>
+      <div class="cbt-header-right">
+        <span id="inst-mode-badge" class="pill-tag">Exam Mode</span>
+      </div>
+    </header>
+
+    <main class="container instructions-main">
+      <div class="instructions-card">
+        <h2>General Instructions &amp; Marking Scheme</h2>
+        <div id="inst-summary-grid" class="inst-summary-grid"></div>
+
+        <div class="inst-rules">
+          <h3>Question Palette Legend</h3>
+          <div class="legend-grid">
+            <div class="legend-item">
+              <span class="q-badge state-not-visited">1</span>
+              <span>You have not visited the question yet.</span>
+            </div>
+            <div class="legend-item">
+              <span class="q-badge state-not-answered">2</span>
+              <span>You have not answered the question.</span>
+            </div>
+            <div class="legend-item">
+              <span class="q-badge state-answered">3</span>
+              <span>You have answered the question (counted for evaluation).</span>
+            </div>
+            <div class="legend-item">
+              <span class="q-badge state-marked">4</span>
+              <span>Marked for review without answering (not evaluated).</span>
+            </div>
+            <div class="legend-item">
+              <span class="q-badge state-answered-marked">5</span>
+              <span>Answered &amp; marked for review (will be evaluated).</span>
+            </div>
+          </div>
+
+          <h3>Keyboard Shortcuts</h3>
+          <div class="shortcuts-row">
+            <span><kbd>1</kbd>–<kbd>4</kbd> Select Option</span>
+            <span><kbd>Enter</kbd> / <kbd>&rarr;</kbd> Save &amp; Next</span>
+            <span><kbd>&larr;</kbd> Previous</span>
+            <span><kbd>M</kbd> Mark for Review &amp; Next</span>
+            <span><kbd>C</kbd> Clear Response</span>
+          </div>
+        </div>
+
+        <div class="inst-footer">
+          <label class="checkbox-label">
+            <input type="checkbox" id="inst-fullscreen-chk" />
+            <span>Launch in Fullscreen mode (recommended for Exam Mode)</span>
+          </label>
+          <button type="button" id="btn-begin-test" class="btn btn-primary btn-lg">
+            I am ready to begin &rarr;
+          </button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ======================== ACTIVE CBT EXAM VIEW ======================== -->
+  <div id="view-exam" class="view">
+    <!-- Top Bar -->
+    <header class="cbt-header">
+      <div class="cbt-header-left">
+        <div class="brand-badge sm">CHSL</div>
+        <div class="exam-title-wrap">
+          <strong id="exam-header-title">SSC CHSL Tier-I</strong>
+          <span id="exam-mode-pill" class="mode-pill">Exam Mode</span>
+        </div>
+      </div>
+
+      <div class="cbt-header-center">
+        <div id="timer-box" class="timer-box" aria-live="polite">
+          <span class="timer-label" id="timer-label">Time Left</span>
+          <span class="timer-value" id="timer-display">60:00</span>
+        </div>
+        <button type="button" id="btn-pause-timer" class="btn btn-outline btn-sm" title="Pause or resume test">
+          Pause
+        </button>
+      </div>
+
+      <div class="cbt-header-right">
+        <button type="button" id="btn-question-paper" class="btn btn-outline btn-sm" title="View all questions in current section">
+          Question Paper
+        </button>
+        <button type="button" id="btn-palette-toggle" class="btn btn-outline btn-sm mobile-only">
+          Palette
+        </button>
+        <button type="button" id="btn-theme-exam" class="btn btn-ghost btn-sm" title="Toggle theme">
+          <span class="theme-icon">🌙</span>
+        </button>
+        <button type="button" id="btn-submit-exam" class="btn btn-success btn-sm">
+          Submit Test
+        </button>
+      </div>
+    </header>
+
+    <!-- Section Navigation Bar -->
+    <nav id="section-tabs" class="section-tabs" aria-label="Exam Sections"></nav>
+
+    <!-- Main CBT Split Layout -->
+    <div class="cbt-workspace">
+      <!-- Question Stage -->
+      <section class="question-stage" aria-label="Question Area">
+        <div class="question-meta-bar">
+          <div class="q-meta-left">
+            <span class="q-number-label" id="q-number-label">Question No. 1</span>
+            <span class="q-global-label" id="q-global-label">(#1 of 100)</span>
+            <span class="q-section-chip" id="q-section-chip">English Language</span>
+          </div>
+          <div class="q-meta-right">
+            <span class="q-time-spent" id="q-time-spent" title="Time spent on this question">⏱ 00:00</span>
+            <span class="marking-badge positive" id="marking-pos-badge">+2.0</span>
+            <span class="marking-badge negative" id="marking-neg-badge">&minus;0.5</span>
+          </div>
+        </div>
+
+        <div id="question-scroll-body" class="question-scroll-body">
+          <!-- Passage container (for Cloze Test / Comprehension) -->
+          <div id="passage-container" class="passage-box hidden">
+            <div class="passage-header">Passage / Context</div>
+            <div id="passage-text" class="passage-content"></div>
+          </div>
+
+          <!-- Question Stem + Options -->
+          <div class="question-content-area">
+            <div id="question-text" class="question-text"></div>
+
+            <div id="question-diagram-wrap" class="diagram-wrap hidden">
+              <img id="question-diagram-img" src="" alt="Question Diagram" class="diagram-img" />
+              <span class="zoom-hint">Click image to enlarge</span>
+            </div>
+
+            <div id="options-list" class="options-list" role="radiogroup" aria-label="Answer Options"></div>
+
+            <!-- Practice Mode Instant Feedback -->
+            <div id="practice-feedback" class="practice-feedback hidden"></div>
+          </div>
+        </div>
+
+        <!-- Bottom Action Bar -->
+        <footer class="cbt-action-bar">
+          <div class="action-bar-left">
+            <button type="button" id="btn-mark-review" class="btn btn-purple">
+              Mark for Review &amp; Next
+            </button>
+            <button type="button" id="btn-clear-response" class="btn btn-outline">
+              Clear Response
+            </button>
+            <button type="button" id="btn-check-answer" class="btn btn-amber hidden">
+              Check Answer
+            </button>
+          </div>
+          <div class="action-bar-right">
+            <button type="button" id="btn-prev-q" class="btn btn-outline">
+              &larr; Previous
+            </button>
+            <button type="button" id="btn-save-next" class="btn btn-primary">
+              Save &amp; Next &rarr;
+            </button>
+          </div>
+        </footer>
+      </section>
+
+      <!-- Right Sidebar Palette -->
+      <aside id="palette-sidebar" class="palette-sidebar" aria-label="Question Palette">
+        <div class="palette-header-mobile mobile-only">
+          <strong>Question Palette</strong>
+          <button type="button" id="btn-close-palette" class="btn btn-ghost btn-sm">&times; Close</button>
+        </div>
+
+        <div class="palette-stats">
+          <div class="p-stat">
+            <span class="q-badge sm state-answered" id="count-answered">0</span>
+            <span>Answered</span>
+          </div>
+          <div class="p-stat">
+            <span class="q-badge sm state-not-answered" id="count-not-answered">0</span>
+            <span>Not Answered</span>
+          </div>
+          <div class="p-stat">
+            <span class="q-badge sm state-not-visited" id="count-not-visited">0</span>
+            <span>Not Visited</span>
+          </div>
+          <div class="p-stat">
+            <span class="q-badge sm state-marked" id="count-marked">0</span>
+            <span>Marked</span>
+          </div>
+          <div class="p-stat full-span">
+            <span class="q-badge sm state-answered-marked" id="count-answered-marked">0</span>
+            <span>Answered &amp; Marked (Evaluated)</span>
+          </div>
+        </div>
+
+        <div class="palette-section-title" id="palette-section-title">
+          Section Questions
+        </div>
+
+        <div id="palette-grid" class="palette-grid"></div>
+      </aside>
+    </div>
+
+    <!-- Pause Overlay -->
+    <div id="pause-overlay" class="pause-overlay hidden">
+      <div class="pause-card">
+        <h2>Test Paused</h2>
+        <p>Your timer is paused and questions are hidden.</p>
+        <button type="button" id="btn-resume-timer" class="btn btn-primary btn-lg">Resume Test</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== RESULTS & REVIEW VIEW ======================== -->
+  <div id="view-results" class="view">
+    <header class="home-topbar">
+      <div class="container home-topbar-inner">
+        <div class="brand">
+          <div class="brand-badge">CHSL</div>
+          <div>
+            <h1 class="brand-title" id="res-paper-title">Test Result &amp; Analysis</h1>
+            <p class="brand-subtitle" id="res-subtitle">Detailed Scorecard &amp; Solutions</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" id="btn-retake-test" class="btn btn-outline btn-sm">Retake Test</button>
+          <button type="button" id="btn-results-home" class="btn btn-primary btn-sm">All Papers</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container results-main">
+      <!-- Top KPI Cards -->
+      <section id="results-kpis" class="results-kpis"></section>
+
+      <!-- Section-wise Breakdown -->
+      <section class="section-block card-surface">
+        <div class="section-heading">
+          <h2>Section-Wise Performance</h2>
+          <span class="muted" id="res-marking-note">Marking: +2.00 correct, &minus;0.50 wrong</span>
+        </div>
+        <div class="history-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Section</th>
+                <th>Total</th>
+                <th>Attempted</th>
+                <th>Correct</th>
+                <th>Wrong</th>
+                <th>Accuracy</th>
+                <th>Time</th>
+                <th>Score</th>
+              </tr>
+            </thead>
+            <tbody id="res-section-tbody"></tbody>
+          </table>
+        </div>
+        <div id="res-section-bars" class="section-bars"></div>
+      </section>
+
+      <!-- Question-by-Question Review -->
+      <section class="section-block card-surface">
+        <div class="review-toolbar">
+          <div>
+            <h2>Solutions &amp; Response Review</h2>
+            <p class="muted">Inspect every question, your response, and the official answer key.</p>
+          </div>
+          <div class="review-filters">
+            <div class="filter-pills" id="review-status-filters">
+              <button type="button" class="filter-pill active" data-filter="all">All</button>
+              <button type="button" class="filter-pill" data-filter="correct">Correct</button>
+              <button type="button" class="filter-pill" data-filter="wrong">Wrong</button>
+              <button type="button" class="filter-pill" data-filter="unattempted">Unattempted</button>
+              <button type="button" class="filter-pill" data-filter="marked">Marked</button>
+            </div>
+            <select id="review-section-filter" class="select-input select-sm">
+              <option value="ALL">All Sections</option>
+            </select>
+          </div>
+        </div>
+        <div id="review-list" class="review-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ======================== MODALS ======================== -->
+  <!-- Submit Confirmation Modal -->
+  <div id="modal-submit" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-submit-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-submit-title">Submit Mock Test?</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-submit">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted">Please review your attempt summary before final submission. You will not be able to change answers afterward.</p>
+        <div id="submit-summary-table" class="submit-summary-wrap"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline modal-close" data-close="modal-submit">Return to Test</button>
+        <button type="button" id="btn-confirm-submit" class="btn btn-success">Confirm &amp; Submit</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Question Paper Overview Modal -->
+  <div id="modal-qpaper" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-qpaper-title">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3 id="modal-qpaper-title">Question Paper Overview</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-qpaper">&times;</button>
+      </div>
+      <div id="modal-qpaper-body" class="modal-body modal-scroll"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary modal-close" data-close="modal-qpaper">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Zoom Lightbox -->
+  <div id="modal-lightbox" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-inner">
+      <button type="button" class="lightbox-close" data-close="modal-lightbox" aria-label="Close zoomed image">&times;</button>
+      <img id="lightbox-img" src="" alt="Enlarged Diagram" />
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
