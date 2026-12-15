@@ -107,6 +107,7 @@ body {
   background-attachment: fixed;
   color: var(--text);
   line-height: 1.5;
+  overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -135,6 +136,7 @@ kbd,
 .view {
   display: none;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .view.active {
@@ -145,6 +147,7 @@ kbd,
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -180,6 +183,8 @@ kbd,
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
   text-decoration: none;
   white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .btn:active {
@@ -504,7 +509,7 @@ kbd,
 
 .papers-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 20px;
 }
 
@@ -829,7 +834,13 @@ kbd {
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   flex-shrink: 0;
+}
+
+.section-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .section-tab {
@@ -2068,7 +2079,32 @@ kbd {
   display: none;
 }
 
+.palette-backdrop {
+  display: none;
+}
+
+.btn,
+.mode-pill-btn,
+.option-card,
+.section-tab,
+.q-badge,
+.filter-pill {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: none), (max-width: 768px) {
+  .option-kbd {
+    display: none;
+  }
+}
+
 @media (max-width: 960px) {
+  html,
+  body {
+    background-attachment: scroll;
+  }
+
   .hero-panel {
     grid-template-columns: 1fr;
   }
@@ -2079,6 +2115,16 @@ kbd {
 
   .mobile-only {
     display: inline-flex;
+  }
+
+  .palette-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+    z-index: 45;
   }
 
   .palette-header-mobile {
@@ -2101,28 +2147,381 @@ kbd {
     box-shadow: var(--shadow-lg);
     transform: translateX(100%);
     transition: transform 0.2s ease;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .palette-sidebar.open {
     transform: translateX(0);
   }
+
+  .palette-grid .q-badge {
+    height: 42px;
+    font-size: 0.88rem;
+  }
 }
 
 @media (max-width: 640px) {
+  .container {
+    padding: 0 14px;
+  }
+
+  .home-topbar-inner {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    gap: 10px;
+  }
+
+  .brand {
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .brand-badge {
+    padding: 7px 9px;
+    font-size: 0.84rem;
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-size: 1.04rem;
+  }
+
+  .brand-subtitle {
+    font-size: 0.74rem;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
+  .topbar-actions .btn-sm {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 0.8rem;
+  }
+
+  .home-main {
+    padding-top: 14px;
+    padding-bottom: 36px;
+    gap: 14px;
+  }
+
+  .resume-banner {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .resume-banner-actions {
+    width: 100%;
+  }
+
+  .resume-banner-actions .btn {
+    flex: 1;
+    min-height: 38px;
+  }
+
+  .controls-strip {
+    padding: 10px;
+    gap: 10px;
+    border-radius: 12px;
+  }
+
+  .mode-pills {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .mode-pill-btn {
+    padding: 8px 6px;
+    font-size: 0.8rem;
+    text-align: center;
+    line-height: 1.25;
+  }
+
+  .mode-pill-btn small {
+    display: block;
+    font-size: 0.69rem;
+    margin-top: 1px;
+  }
+
+  .controls-right {
+    min-width: 0;
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .url-input,
+  .select-input,
+  .select-compact,
+  .search-compact {
+    font-size: 16px;
+    min-height: 40px;
+  }
+
+  .papers-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .paper-card {
+    padding: 16px;
+    gap: 14px;
+  }
+
+  .paper-card h3 {
+    font-size: 0.98rem;
+  }
+
+  .paper-card-actions .btn {
+    min-height: 42px;
+  }
+
+  .dropzone-card {
+    padding: 14px;
+    gap: 12px;
+  }
+
+  .dropzone-copy {
+    min-width: 0;
+  }
+
+  .dropzone-actions {
+    width: 100%;
+  }
+
+  .dropzone-actions label.btn {
+    flex: 1 1 auto;
+    min-height: 40px;
+    font-size: 0.8rem;
+  }
+
+  .dropzone-url-row {
+    flex-wrap: wrap;
+  }
+
+  .dropzone-url-row .url-input {
+    min-width: 0;
+    flex: 1 1 180px;
+  }
+
+  /* Active Exam Mobile Layout */
   .cbt-header {
     flex-wrap: wrap;
     padding: 8px 12px;
+    gap: 8px;
   }
 
-  .question-scroll-body {
-    padding: 14px 16px;
+  .cbt-header-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 6px;
   }
 
-  .cbt-action-bar {
-    padding: 10px 12px;
+  .exam-title-wrap strong {
+    font-size: 0.84rem;
+    max-width: 125px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
+  }
+
+  #exam-mode-pill,
+  #btn-exam-fullscreen {
+    display: none;
+  }
+
+  .cbt-header-center {
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .timer-box {
+    padding: 4px 9px;
+    gap: 5px;
+  }
+
+  .timer-label {
+    font-size: 0.7rem;
+  }
+
+  .timer-value {
+    font-size: 0.94rem;
+  }
+
+  .cbt-header-right {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+
+  .cbt-header-right .btn-sm {
+    min-height: 34px;
+    padding: 5px 7px;
+    font-size: 0.74rem;
+  }
+
+  .section-tabs {
+    padding: 0 10px;
+  }
+
+  .section-tab {
+    padding: 9px 11px;
+    font-size: 0.8rem;
+    gap: 6px;
+  }
+
+  .section-notice-banner {
+    padding: 6px 12px;
+    font-size: 0.8rem;
   }
 
   .question-meta-bar {
     padding: 8px 14px;
+    gap: 6px;
+  }
+
+  .q-number-label {
+    font-size: 0.94rem;
+  }
+
+  .question-scroll-body {
+    padding: 14px;
+    gap: 14px;
+  }
+
+  .passage-box {
+    padding: 12px 14px;
+  }
+
+  .passage-content {
+    font-size: 0.9rem;
+  }
+
+  .question-text {
+    font-size: 0.97rem;
+    line-height: 1.55;
+  }
+
+  .diagram-wrap {
+    padding: 8px;
+  }
+
+  .diagram-img {
+    max-height: 230px;
+  }
+
+  .option-card {
+    padding: 12px;
+    gap: 10px;
+    font-size: 0.93rem;
+    min-height: 48px;
+  }
+
+  .option-index {
+    width: 28px;
+    height: 28px;
+    font-size: 0.8rem;
+  }
+
+  .cbt-action-bar {
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .action-bar-left {
+    order: 1;
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .action-bar-left .btn {
+    padding: 7px 10px;
+    font-size: 0.79rem;
+    min-height: 36px;
+  }
+
+  .action-bar-right {
+    order: 2;
+    width: 100%;
+    display: flex;
+    gap: 8px;
+  }
+
+  .action-bar-right .btn {
+    flex: 1;
+    min-height: 44px;
+    padding: 9px 10px;
+    font-size: 0.88rem;
+  }
+
+  #btn-save-next {
+    flex: 1.4;
+  }
+
+  /* Results & Review Mobile Layout */
+  .results-main {
+    padding-top: 16px;
+    padding-bottom: 40px;
+    gap: 16px;
+  }
+
+  .results-kpis {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  .kpi-card {
+    padding: 12px 14px;
+  }
+
+  .kpi-value {
+    font-size: 1.3rem;
+  }
+
+  .card-surface {
+    padding: 14px;
+  }
+
+  .review-card {
+    padding: 14px;
+  }
+
+  /* Modals & Lightbox Mobile Layout */
+  .modal-backdrop {
+    padding: 12px;
+  }
+
+  .modal-card {
+    max-height: 90dvh;
+  }
+
+  .modal-header,
+  .modal-body,
+  .modal-footer {
+    padding: 12px 14px;
+  }
+
+  .modal-footer .btn {
+    flex: 1;
+    min-height: 42px;
+  }
+
+  .lightbox-inner {
+    max-width: 96vw;
+    padding: 10px;
+  }
+
+  .lightbox-close {
+    top: 8px;
+    right: 8px;
   }
 }

@@ -1426,7 +1426,7 @@
                 }
               </div>
             </div>
-            <h3>${escapeHtml(entry.title).replace(/(\(Shift\s+\d+\)|\(S\d+\))/gi, '<span class="nowrap">$1</span>')}</h3>
+            <h3>${escapeHtml(entry.title).replace(/(Tier-[IV]+|\(Shift\s+\d+\)|\(S\d+\))/gi, '<span class="nowrap">$1</span>')}</h3>
             <div class="paper-meta-list">
               <span class="meta-pill">${escapeHtml(totalQ)} Qs</span>
               <span class="meta-pill">${escapeHtml(durMin)} Mins</span>
@@ -1837,7 +1837,19 @@
     renderPalette();
     persistActiveAttempt();
     $('question-scroll-body').scrollTop = 0;
+    closeMobilePalette();
+  }
+
+  function openMobilePalette() {
+    $('palette-sidebar').classList.add('open');
+    const backdrop = $('palette-backdrop');
+    if (backdrop) backdrop.classList.remove('hidden');
+  }
+
+  function closeMobilePalette() {
     $('palette-sidebar').classList.remove('open');
+    const backdrop = $('palette-backdrop');
+    if (backdrop) backdrop.classList.add('hidden');
   }
 
   function switchSection(sectionName) {
@@ -2858,12 +2870,11 @@
     $('btn-question-paper').addEventListener('click', openQuestionPaperModal);
 
     // Mobile palette toggle
-    $('btn-palette-toggle').addEventListener('click', () => {
-      $('palette-sidebar').classList.add('open');
-    });
-    $('btn-close-palette').addEventListener('click', () => {
-      $('palette-sidebar').classList.remove('open');
-    });
+    $('btn-palette-toggle').addEventListener('click', openMobilePalette);
+    $('btn-close-palette').addEventListener('click', closeMobilePalette);
+    if ($('palette-backdrop')) {
+      $('palette-backdrop').addEventListener('click', closeMobilePalette);
+    }
 
     // Image lightbox
     $('question-diagram-img').addEventListener('click', (e) => openLightbox(e.target.src));
