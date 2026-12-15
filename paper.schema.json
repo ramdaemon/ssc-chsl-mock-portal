@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chsl-mock-paper.v1.schema.json",
+  "title": "Standardized Mock Test Paper Schema (v1)",
+  "description": "Place a folder inside processed_papers/<folder_name>/ containing questions.json matching this schema and any diagram images.",
+  "type": "object",
+  "required": ["metadata", "questions"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["exam_name", "exam_date"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Optional display title shown on the Home card (defaults to exam_name + exam_date + exam_time)."
+        },
+        "exam_name": { "type": "string" },
+        "subject": { "type": "string" },
+        "exam_date": {
+          "type": "string",
+          "description": "ISO date YYYY-MM-DD (used for sorting and display)."
+        },
+        "exam_time": { "type": "string" },
+        "source_file": { "type": "string" },
+        "total_questions": { "type": "integer", "minimum": 1 },
+        "duration_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 60
+        },
+        "marks_correct": {
+          "type": "number",
+          "default": 2
+        },
+        "marks_wrong": {
+          "type": "number",
+          "default": 0.5
+        },
+        "sections": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["section", "question_number", "question_text", "options", "correct_option"],
+        "properties": {
+          "id": { "type": ["string", "integer"] },
+          "section": { "type": "string" },
+          "question_number": { "type": "integer", "minimum": 1 },
+          "page": { "type": ["integer", "null"] },
+          "question_text": { "type": "string" },
+          "passage": {
+            "type": ["string", "null"],
+            "description": "Optional shared reading comprehension or cloze passage."
+          },
+          "diagram": {
+            "type": ["string", "null"],
+            "description": "Relative path from the paper folder, e.g. 'diagrams/gi_q05.png'."
+          },
+          "options": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": ["index"],
+              "properties": {
+                "index": { "type": "integer", "enum": [1, 2, 3, 4] },
+                "text": { "type": ["string", "null"] },
+                "diagram": {
+                  "type": ["string", "null"],
+                  "description": "Optional relative path from the paper folder, e.g. 'diagrams/gi_q09_opt1.png'."
+                }
+              }
+            }
+          },
+          "correct_option": { "type": "integer", "enum": [1, 2, 3, 4] },
+          "explanation": {
+            "type": ["string", "null"],
+            "description": "Optional solution/explanation shown in Practice Check & Results Review."
+          },
+          "diagram_description": {
+            "type": ["string", "null"],
+            "description": "Optional figure note shown only after checking/submitting."
+          }
+        }
+      }
+    }
+  }
+}

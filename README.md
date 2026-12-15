@@ -1,26 +1,32 @@
 # SSC CHSL Tier-I Mock Test Portal (100% Client-Side)
 
-A lightweight, **100% client-side** Computer-Based Test (CBT) mock portal built with pure HTML, CSS, and JavaScript (zero frameworks, zero backend, zero bundled papers).
+A lightweight, **100% client-side** Computer-Based Test (CBT) mock portal built with pure HTML, CSS, and JavaScript (zero frameworks, zero backend, zero bundled papers in the web repo).
 
-You host only the application logic on GitHub Pages (or open it locally). Students download processed mock-paper packs (`.zip` archives, folders, or `questions.json`) from wherever you share them and load them directly in their browser—all parsing, `.zip` extraction, image rendering, scoring, and offline storage happen completely client-side.
+- **Live Web App (GitHub Pages):** https://ramdaemon.github.io/ssc-chsl-mock-portal/
+- **GitHub Repo:** https://github.com/ramdaemon/ssc-chsl-mock-portal
+- **Paper Packs Dataset (Hugging Face):** https://huggingface.co/datasets/ramdaemon/ssc-chsl-mock-papers
+
+All paper downloading, `.zip` extraction (`DecompressionStream`), diagram rendering, scoring, and offline storage happen completely in the user's browser.
 
 ---
 
 ## 1. How Students Use the Portal
 
-1. Open the hosted site (or double-click **`Open Mock Test.bat`** / **`index.html`** locally).
-2. Download a processed paper pack (`.zip` or folder containing `questions.json` + `diagrams/`).
-3. Load it into **Your Paper Library** using any of these options:
-   - **Drag & Drop** a `.zip` file, a paper **folder** (or even a parent folder containing multiple shifts), or `questions.json` onto the dropzone.
+1. Open the portal at https://ramdaemon.github.io/ssc-chsl-mock-portal/ (or run **`Open Mock Test.bat`** / **`index.html`** locally).
+2. **Load Papers in 1 Click from Hugging Face:**
+   - The **Download Papers from Hugging Face** section loads the `ramdaemon/ssc-chsl-mock-papers` catalog automatically (or enter any compatible `owner/dataset` repo).
+   - Click **`Load Paper`** on any shift to download, extract, and save it into your browser offline library (or click **`Download ↗`** to save the `.zip` manually).
+3. **Or Import Local / Custom Files:**
+   - **Drag & Drop** a `.zip`, a paper **folder** (with `questions.json` + `diagrams/`), or a `questions.json` file onto the dropzone—even a parent folder containing multiple shifts at once.
    - Click **`+ Choose .ZIP`**, **`+ Choose Folder`**, or **`+ Choose JSON`**.
-   - Paste a direct CORS-enabled URL to a `.zip` or `questions.json` and click **`Load URL`**.
-   - Or enter a Hugging Face dataset repo (e.g., `username/ssc-chsl-papers`) in **Download Papers from Hugging Face** and click **`Load Paper`** for 1-click loading (or **`Download ↗`** to save and drop manually).
-4. **Offline Browser Persistence:** Imported papers (including diagram images) are stored in your browser's **IndexedDB**, and attempt history + in-progress tests are saved in **localStorage**. Coming back later preserves your library and scores automatically.
+   - Or paste a direct CORS-enabled URL (including Hugging Face `/blob/` or `/resolve/` links) and click **`Load URL`**.
+4. **Offline Browser Persistence:**
+   - Imported papers and diagram `Blob`s are stored in your browser's **IndexedDB** (`chsl_mock_portal_db`), and attempt history + in-progress tests are saved in **localStorage**.
 
 ### Test Features
-- **Exam Mode:** Timed countdown (`60 minutes` full paper, proportional duration for single-section practice) with solutions locked until submission.
+- **Exam Mode:** Timed countdown (`60 minutes` full paper, proportional duration per section) with solutions locked until submission.
 - **Practice Mode:** Untimed stopwatch with an inline **`Check Answer`** button for instant feedback.
-- **Marking & Controls:** `+2.00` / `-0.50` default marking (or per-paper custom values from `metadata`), 5-state question palette, Cloze passage highlighting, click-to-zoom diagrams, and keyboard shortcuts (`1`–`4`, `Enter`/`→`, `←`, `M`, `C`).
+- **Marking & Controls:** `+2.00` / `-0.50` default marking (or per-paper values from `metadata`), 5-state question palette, Cloze passage highlighting, click-to-zoom diagrams, dark/light theme, and keyboard shortcuts (`1`–`4`, `Enter`/`→`, `←`, `M`, `C`).
 
 ---
 
@@ -32,8 +38,8 @@ Convert any SSC CHSL Tier-I PDF into a downloadable `.zip` pack matching the v1.
 1. Open the Gemini web app (`gemini.google.com`).
 2. Click **`+` / Upload files** and attach all **3** of these files together:
    - Your exam PDF (for example, from `../chsl_tier1_english_papers/`)
-   - **`paper.schema.json`**
-   - **`PAPER_FORMAT.md`**
+   - **[paper.schema.json](paper.schema.json)** (also mirrored in `ramdaemon/ssc-chsl-mock-papers`)
+   - **[PAPER_FORMAT.md](PAPER_FORMAT.md)** (also mirrored in `ramdaemon/ssc-chsl-mock-papers`)
 
 ### Step 2: Use This Prompt
 ```text
@@ -63,47 +69,56 @@ Strict requirements:
    - Every path referenced in `diagram` and `options[].diagram` uses forward slashes (`diagrams/...`) and exists inside the ZIP's `diagrams/` folder.
 ```
 
-You can distribute the resulting `.zip` files on **Hugging Face Datasets** so students can load them in 1 click directly inside the portal.
+---
+
+## 3. Publishing New Papers to Hugging Face (`ramdaemon/ssc-chsl-mock-papers`)
+
+You can publish new shifts without redeploying the GitHub Pages site:
+
+### Option A: Batch-Package Locally & Upload (Updates `catalog.json`)
+1. Extract new paper folders into `processed_papers/<shift_id>/` (`questions.json` + `diagrams/`).
+2. Run the local packager to validate all shifts and rebuild `hf_bundle/papers/*.zip`, `catalog.json`, and `README.md`:
+   ```powershell
+   python tools/package_for_hf.py --repo ramdaemon/ssc-chsl-mock-papers
+   ```
+3. Upload `hf_bundle/` to Hugging Face:
+   ```powershell
+   hf upload ramdaemon/ssc-chsl-mock-papers ./hf_bundle . --repo-type dataset --commit-message "Add new mock paper shifts"
+   ```
+
+### Option B: Direct `.zip` Upload (No Python Required)
+- Upload the `.zip` generated by Gemini straight into `papers/` inside `ramdaemon/ssc-chsl-mock-papers`.
+- Even without updating `catalog.json`, the portal automatically falls back to Hugging Face's Hub API (`/api/datasets/ramdaemon/ssc-chsl-mock-papers/tree/main/papers`) to list every `.zip` file.
 
 ---
 
-## 3. Hosting Paper Packs on Hugging Face Datasets
+## 4. Repository Layout & GitHub Pages Deployment
 
-1. Place your processed paper folders inside `processed_papers/` locally.
-2. Run the local bundler script to validate all shifts, create `.zip` packs, and generate `catalog.json` + a dataset `README.md`:
-   ```powershell
-   python tools/package_for_hf.py --repo <your-hf-username>/<your-dataset-repo>
-   ```
-3. Upload the contents of the generated **`hf_bundle/`** folder (`catalog.json`, `README.md`, and `papers/*.zip`) to a **public Hugging Face Dataset** repository.
-4. *(Optional)* Set `DEFAULT_HF_REPO = '<your-hf-username>/<your-dataset-repo>';` in [app.js](app.js) so the catalog loads automatically for every visitor—or students can type your repo slug directly into the **Download Papers from Hugging Face** box.
+```text
+moc-test-site/
+  index.html                 # App shell (deployed to GitHub Pages)
+  styles.css                 # Responsive CBT & theme styles (deployed)
+  app.js                     # Client-side CBT engine, ZIP extractor, IndexedDB & HF loader (deployed)
+  .nojekyll                  # Disables Jekyll processing on GitHub Pages (deployed)
+  paper.schema.json          # Standardized v1.0 paper JSON Schema
+  PAPER_FORMAT.md            # Standardized paper folder & JSON guide
+  .github/workflows/deploy.yml
+  Open Mock Test.bat         # Local launcher
+  tools/package_for_hf.py    # Optional local bundler for processed_papers/ -> hf_bundle/
+  processed_papers/          # Gitignored local source paper folders
+  hf_bundle/                 # Gitignored Hugging Face staging bundle (papers/, catalog.json, schema & format docs)
+```
 
----
-
-## 4. Hosting on GitHub Pages
-
-`processed_papers/` and `hf_bundle/` are ignored in `.gitignore` and excluded from `.github/workflows/deploy.yml`, so your GitHub repository only ships the lightweight client-side app (`index.html`, `styles.css`, `app.js`, `paper.schema.json`, `PAPER_FORMAT.md`, `.nojekyll`).
-
-### Deploy Steps
-1. Create a GitHub repository (e.g. `ssc-chsl-mock-portal`).
-2. Push this directory:
-   ```powershell
-   git init
-   git branch -M main
-   git add .
-   git commit -m "Initial 100% client-side SSC CHSL mock portal"
-   git remote add origin https://github.com/<your-username>/<your-repo>.git
-   git push -u origin main
-   ```
-3. In GitHub **Settings → Pages**, set **Source** to **GitHub Actions** (or **Deploy from a branch** → `main` / `/ (root)`).
-4. Share your `https://<your-username>.github.io/<your-repo>/` link along with your hosted `.zip` paper links.
+- Every push to `main` triggers **`.github/workflows/deploy.yml`**, which deploys `index.html`, `styles.css`, `app.js`, and `.nojekyll` to GitHub Pages.
+- In GitHub **Settings → Pages**, **Source** should be set to **GitHub Actions**.
 
 ---
 
 ## 5. Troubleshooting
 
 - **"No `questions.json` found" when importing:**
-  - Make sure the `.zip` or folder contains a `questions.json` file matching [paper.schema.json](paper.schema.json).
+  - Ensure your `.zip` or folder contains a `questions.json` file matching the v1.0 schema in [paper.schema.json](paper.schema.json).
 - **Diagrams do not show after importing a standalone `.json`:**
-  - Single `.json` files do not include local image files unless loaded from a `.zip` or folder containing `diagrams/`. Always import the full **folder** or **`.zip`** for papers with figures.
-- **URL import fails:**
-  - Browser security requires the file host to allow CORS headers (`Access-Control-Allow-Origin`). If the host blocks CORS (such as standard Google Drive share links), download the `.zip` first and drop it into the portal.
+  - Single `.json` files do not bundle local image files. Import the full **`.zip`** or **folder** containing `diagrams/` (or load directly from Hugging Face).
+- **Direct browser fetch fails for a paper on Hugging Face:**
+  - Click the **`Download ↗`** button on the catalog card (`?download=true`) to download the `.zip` via your browser and drop it into the dropzone.
