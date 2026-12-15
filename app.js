@@ -6,6 +6,7 @@
     HISTORY: 'chsl_attempt_history_v1',
     ACTIVE_ATTEMPT: 'chsl_active_attempt_v1',
     HF_REPO: 'chsl_hf_dataset_repo',
+    AUTO_NEXT: 'chsl_auto_next',
   };
 
   // Default Hugging Face dataset repo slug
@@ -32,10 +33,12 @@
     blobUrlsByPaper: {}, // Map<paperId, string[]> for revoking object URLs
     hfRepo: '',
     hfCatalog: [],
-    hfSearch: '',
+    catalogLoading: false,
+    paperSearch: '',
+    autoNext: false,
+    autoNextTimer: null,
     selectedMode: 'exam', // 'exam' | 'practice'
     selectedScope: 'ALL',
-    pendingPaper: null, // { paper, fullSectionCount }
     exam: null,
     timerInterval: null,
     lastReviewedResult: null,
@@ -537,30 +540,37 @@
     return slugMatch ? slugMatch[1] : '';
   }
 
-  function showHfStatus(message, type = 'info') {
-    const el = $('hf-catalog-status');
+  function showCatalogStatus(message, type = 'info', htmlLink = null) {
+    const el = $('catalog-status');
     if (!el) return;
-    el.textContent = message;
+    if (!message) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
     el.className = `import-status status-${type}`;
+    el.innerHTML = htmlLink
+      ? `${escapeHtml(message)} <a href="${escapeHtml(htmlLink.href)}" target="_blank" rel="noopener" style="text-decoration:underline;font-weight:700;margin-left:6px;color:inherit;">${escapeHtml(htmlLink.label)}</a>`
+      : escapeHtml(message);
     el.classList.remove('hidden');
   }
 
   async function loadHfCatalog(repoInput) {
     const slug = parseHfRepoSlug(repoInput);
     if (!slug) {
-      showHfStatus('Enter a valid Hugging Face dataset repo (e.g. username/ssc-chsl-papers).', 'error');
+      showCatalogStatus('Enter a valid Hugging Face dataset repo (e.g. ramdaemon/ssc-chsl-mock-papers).', 'error');
       return;
     }
 
     state.hfRepo = slug;
+    state.catalogLoading = true;
     localStorage.setItem(STORAGE_KEYS.HF_REPO, slug);
     $('hf-repo-input').value = slug;
     const openLink = $('hf-open-repo-link');
     openLink.href = `https://huggingface.co/datasets/${slug}`;
     openLink.classList.remove('hidden');
 
-    showHfStatus(`Loading catalog from huggingface.co/datasets/${slug}...`, 'info');
-    $('hf-catalog-grid').innerHTML = '';
+    renderPapersGrid();
 
     try {
       let papers = null;
@@ -575,8 +585,12 @@
               id: p.id,
               title: p.title || p.id,
               exam_date: p.exam_date || '',
-              exam_time: p.exam_time || '',
+              exam_time: p.exam_time || '10:00 AM - 11:00 AM',
               total_questions: p.total_questions || 100,
+              section_count: p.section_count || 4,
+              duration_minutes: p.duration_minutes || 60,
+              marks_correct: p.marks_correct != null ? p.marks_correct : MARKS_CORRECT,
+              marks_wrong: p.marks_wrong != null ? p.marks_wrong : MARKS_WRONG,
               size_bytes: p.size_bytes || 0,
               zip_path: p.zip_path || `papers/${p.id}.zip`,
             }));
@@ -586,7 +600,7 @@
 
       // 2. Fallback: query Hub tree API for .zip files under papers/ or root
       if (!papers) {
-        const treePaths = [`papers`, ``];
+        const treePaths = ['papers', ''];
         for (const sub of treePaths) {
           const apiUrl = sub
             ? `https://huggingface.co/api/datasets/${slug}/tree/main/${sub}`
@@ -606,7 +620,11 @@
                   title: id.replace(/_/g, ' '),
                   exam_date: '',
                   exam_time: '',
-                  total_questions: null,
+                  total_questions: 100,
+                  section_count: 4,
+                  duration_minutes: 60,
+                  marks_correct: MARKS_CORRECT,
+                  marks_wrong: MARKS_WRONG,
                   size_bytes: it.size || 0,
                   zip_path: it.path,
                 };
@@ -617,51 +635,64 @@
         }
       }
 
+      state.catalogLoading = false;
       if (!papers || !papers.length) {
         state.hfCatalog = [];
-        $('hf-search-input').classList.add('hidden');
-        showHfStatus('No catalog.json or .zip paper packs found in this Hugging Face dataset.', 'error');
+        renderPapersGrid();
+        showCatalogStatus('No paper packs found in this Hugging Face dataset.', 'error');
         return;
       }
 
       state.hfCatalog = papers;
-      $('hf-search-input').classList.toggle('hidden', papers.length < 3);
-      showHfStatus(`Found ${papers.length} paper pack${papers.length === 1 ? '' : 's'} on Hugging Face.`, 'success');
-      renderHfCatalog();
+      showCatalogStatus('');
+      renderPapersGrid();
     } catch (err) {
-      showHfStatus(
-        `Could not fetch catalog (${err.message}). You can still open the dataset page directly, download a .zip, and drop it above.`,
-        'error'
-      );
+      state.catalogLoading = false;
+      renderPapersGrid();
+      if (!state.library.length) {
+        showCatalogStatus(
+          'Could not reach Hugging Face catalog right now. You can open the dataset page or import a .zip manually.',
+          'error',
+          { href: `https://huggingface.co/datasets/${slug}`, label: 'Open Dataset ↗' }
+        );
+      }
     }
   }
 
-  async function loadPaperFromHf(paperEntry, btnEl) {
-    if (!state.hfRepo || !paperEntry) return;
-    const zipUrl = `https://huggingface.co/datasets/${state.hfRepo}/resolve/main/${paperEntry.zip_path}`;
+  async function ensurePaperCached(paperId, btnEl) {
+    if (state.library.some((p) => p.id === paperId)) {
+      return true;
+    }
+
+    const remote = state.hfCatalog.find((p) => p.id === paperId);
+    if (!remote || !state.hfRepo) return false;
+
+    const zipUrl = `https://huggingface.co/datasets/${state.hfRepo}/resolve/main/${remote.zip_path}`;
+    const downloadUrl = `${zipUrl}?download=true`;
     const origText = btnEl ? btnEl.textContent : '';
     if (btnEl) {
       btnEl.disabled = true;
-      btnEl.textContent = 'Downloading...';
+      btnEl.textContent = 'Loading shift...';
     }
 
-    showHfStatus(`Fetching ${paperEntry.id}.zip from Hugging Face...`, 'info');
+    showCatalogStatus('');
     try {
       const res = await fetch(zipUrl);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const buf = await res.arrayBuffer();
       const entries = await extractZipEntries(buf);
-      const added = await importVirtualEntries(entries, paperEntry.id);
-      renderPapersGrid();
+      await importVirtualEntries(entries, remote.id);
       renderScopeOptions();
-      renderHfCatalog();
       renderHistoryTable();
-      showHfStatus(`Loaded "${added[0] ? added[0].title : paperEntry.title}" into your offline library.`, 'success');
+      return true;
     } catch (err) {
-      showHfStatus(
-        `Direct browser fetch failed (${err.message}). Use the "Download .ZIP" link on the card and drop the file into the box above.`,
-        'error'
+      showCatalogStatus(
+        `Couldn't auto-download "${remote.title}" (${err.message}).`,
+        'error',
+        { href: downloadUrl, label: 'Download .ZIP & drop in + Import ↗' }
       );
+      $('import-drawer').classList.remove('hidden');
+      return false;
     } finally {
       if (btnEl) {
         btnEl.disabled = false;
@@ -671,70 +702,8 @@
   }
 
   function renderHfCatalog() {
-    const grid = $('hf-catalog-grid');
-    if (!grid) return;
-
-    const query = state.hfSearch.trim().toLowerCase();
-    const filtered = state.hfCatalog.filter(
-      (p) =>
-        !query ||
-        (p.title || '').toLowerCase().includes(query) ||
-        (p.id || '').toLowerCase().includes(query) ||
-        (p.exam_date || '').toLowerCase().includes(query)
-    );
-
-    if (!filtered.length) {
-      grid.innerHTML = state.hfCatalog.length
-        ? '<p class="muted">No catalog papers match your filter.</p>'
-        : '';
-      return;
-    }
-
-    grid.innerHTML = filtered
-      .map((p, idx) => {
-        const inLib = state.library.some((lib) => lib.id === p.id);
-        const sizeLabel = p.size_bytes ? `${(p.size_bytes / 1024).toFixed(0)} KB` : '';
-        const qLabel = p.total_questions ? `${p.total_questions} Qs` : '.ZIP';
-        const downloadUrl = `https://huggingface.co/datasets/${state.hfRepo}/resolve/main/${p.zip_path}?download=true`;
-
-        return `
-          <article class="hf-card">
-            <div>
-              <div class="hf-card-meta">
-                <span>${escapeHtml(p.exam_date || p.id)}${sizeLabel ? ` &bull; ${sizeLabel}` : ''}</span>
-                <span class="pill-tag">${escapeHtml(qLabel)}</span>
-              </div>
-              <h3>${escapeHtml(p.title)}</h3>
-            </div>
-            <div class="hf-card-actions">
-              <button
-                type="button"
-                class="btn ${inLib ? 'btn-outline' : 'btn-primary'} btn-sm"
-                data-hf-idx="${idx}"
-              >
-                ${inLib ? 'In Library ✓' : 'Load Paper'}
-              </button>
-              <a
-                href="${escapeHtml(downloadUrl)}"
-                class="btn btn-outline btn-sm"
-                target="_blank"
-                rel="noopener"
-                title="Direct browser download fallback"
-              >
-                Download &#8599;
-              </a>
-            </div>
-          </article>
-        `;
-      })
-      .join('');
-
-    grid.querySelectorAll('button[data-hf-idx]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const item = filtered[Number(btn.getAttribute('data-hf-idx'))];
-        loadPaperFromHf(item, btn);
-      });
-    });
+    // Unified grid renders both cached papers and remote catalog entries together
+    renderPapersGrid();
   }
 
   async function handleUrlImport(rawUrl) {
@@ -931,11 +900,15 @@
 
   // ==================== HOME VIEW RENDERING ====================
   async function initHome() {
+    state.autoNext = localStorage.getItem(STORAGE_KEYS.AUTO_NEXT) === 'true';
+    if ($('chk-auto-next')) $('chk-auto-next').checked = state.autoNext;
+
     const stored = await dbGetAllPapers();
     state.library = stored.sort(
       (a, b) => (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
     );
     renderScopeOptions();
+    renderResumeBanner();
     renderPapersGrid();
     renderHistoryTable();
 
@@ -946,31 +919,68 @@
     }
   }
 
-  function renderScopeOptions() {
-    const select = $('section-scope-select');
-    const prev = state.selectedScope;
-    const allSections = new Set([
-      'English Language (Basic Knowledge)',
-      'General Intelligence',
-      'Quantitative Aptitude (Basic Arithmetic Skill)',
-      'General Awareness',
-    ]);
-    state.library.forEach((p) => {
-      const secs = (p.raw && p.raw.metadata && p.raw.metadata.sections) || [];
-      secs.forEach((s) => allSections.add(s));
+  function renderResumeBanner() {
+    const banner = $('resume-banner');
+    const saved = getActiveAttempt();
+    if (!saved) {
+      banner.classList.add('hidden');
+      return;
+    }
+    const answered = (saved.responses || []).filter((r) => r && r.answer !== null).length;
+    const total = (saved.responses || []).length || 100;
+    const clock =
+      saved.mode === 'exam'
+        ? `${formatClock(saved.remainingSeconds ?? 0)} left`
+        : `${formatClock(saved.elapsedSeconds ?? 0)} elapsed`;
+
+    $('resume-banner-title').textContent = saved.paperTitle || saved.paperId;
+    $('resume-banner-meta').textContent = `${answered}/${total} answered • ${clock}`;
+    banner.classList.remove('hidden');
+  }
+
+  function getUnifiedPapers() {
+    const map = new Map();
+
+    state.library.forEach((lib) => {
+      map.set(lib.id, {
+        id: lib.id,
+        title: lib.title,
+        examDate: lib.examDate || '',
+        examTime: lib.examTime || '10:00 AM - 11:00 AM',
+        totalQuestions: lib.totalQuestions,
+        sectionCount: lib.sectionCount,
+        durationMinutes: lib.durationMinutes,
+        marksCorrect: lib.marksCorrect,
+        marksWrong: lib.marksWrong,
+        inLibrary: true,
+        sizeBytes: 0,
+      });
     });
 
-    const opts = ['<option value="ALL">Full Paper (All Sections)</option>'];
-    Array.from(allSections).forEach((sec) => {
-      opts.push(`<option value="${escapeHtml(sec)}">Section: ${escapeHtml(shortSection(sec))}</option>`);
+    state.hfCatalog.forEach((remote) => {
+      const existing = map.get(remote.id);
+      if (existing) {
+        existing.sizeBytes = remote.size_bytes || 0;
+        return;
+      }
+      map.set(remote.id, {
+        id: remote.id,
+        title: remote.title,
+        examDate: remote.exam_date || '',
+        examTime: remote.exam_time || '10:00 AM - 11:00 AM',
+        totalQuestions: remote.total_questions || 100,
+        sectionCount: remote.section_count || 4,
+        durationMinutes: remote.duration_minutes || 60,
+        marksCorrect: remote.marks_correct != null ? remote.marks_correct : MARKS_CORRECT,
+        marksWrong: remote.marks_wrong != null ? remote.marks_wrong : MARKS_WRONG,
+        inLibrary: false,
+        sizeBytes: remote.size_bytes || 0,
+      });
     });
-    select.innerHTML = opts.join('');
-    if (Array.from(allSections).includes(prev) || prev === 'ALL') {
-      select.value = prev;
-    } else {
-      state.selectedScope = 'ALL';
-      select.value = 'ALL';
-    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
+    );
   }
 
   function renderPapersGrid() {
@@ -980,10 +990,28 @@
     const history = getHistory();
     const activeSaved = getActiveAttempt();
 
-    $('papers-count-badge').textContent = `${state.library.length} Paper${state.library.length === 1 ? '' : 's'} Loaded`;
+    const unified = getUnifiedPapers();
+    const query = state.paperSearch.trim().toLowerCase();
+    const filtered = unified.filter(
+      (p) =>
+        !query ||
+        (p.title || '').toLowerCase().includes(query) ||
+        (p.id || '').toLowerCase().includes(query) ||
+        (p.examDate || '').toLowerCase().includes(query)
+    );
+
+    $('papers-count-badge').textContent = state.catalogLoading && !unified.length
+      ? 'Loading shifts...'
+      : `${filtered.length} Test${filtered.length === 1 ? '' : 's'}`;
     clearLibBtn.classList.toggle('hidden', state.library.length === 0);
 
-    if (!state.library.length) {
+    if (state.catalogLoading && !unified.length) {
+      emptyEl.classList.add('hidden');
+      grid.innerHTML = '<div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div>';
+      return;
+    }
+
+    if (!filtered.length) {
       grid.innerHTML = '';
       emptyEl.classList.remove('hidden');
       return;
@@ -991,7 +1019,7 @@
 
     emptyEl.classList.add('hidden');
 
-    const cardsHtml = state.library.map((entry) => {
+    const cardsHtml = filtered.map((entry) => {
       const paperAttempts = history.filter((h) => h.paperId === entry.id);
       const bestScore = paperAttempts.length
         ? Math.max(...paperAttempts.map((a) => a.score))
@@ -1003,24 +1031,36 @@
         <article class="paper-card">
           <div class="paper-card-top">
             <div class="paper-date-row">
-              <span>${escapeHtml(entry.examDate || 'Local Paper')}${entry.examTime ? ` &bull; ${escapeHtml(entry.examTime)}` : ''}</span>
+              <span>${escapeHtml(entry.examDate || 'Practice Shift')}${entry.examTime ? ` &bull; ${escapeHtml(entry.examTime)}` : ''}</span>
               <div class="paper-card-badges">
-                <span class="pill-tag">${entry.totalQuestions} Qs</span>
-                <button type="button" class="btn-icon-remove" data-action="remove" data-paper-id="${escapeHtml(entry.id)}" title="Remove from browser library">&times;</button>
+                ${
+                  entry.inLibrary
+                    ? '<span class="pill-tag pill-saved">Saved Offline ✓</span>'
+                    : `<span class="pill-tag">${entry.totalQuestions} Qs</span>`
+                }
+                ${
+                  entry.inLibrary
+                    ? `<button type="button" class="btn-icon-remove" data-action="remove" data-paper-id="${escapeHtml(entry.id)}" title="Remove offline copy">&times;</button>`
+                    : ''
+                }
               </div>
             </div>
             <h3>${escapeHtml(entry.title)}</h3>
             <div class="paper-meta-list">
-              <span class="meta-pill">${entry.sectionCount} Sections</span>
+              <span class="meta-pill">${entry.totalQuestions} Qs</span>
+              <span class="meta-pill">${entry.durationMinutes} Mins</span>
               <span class="meta-pill">${maxMarks} Marks</span>
-              <span class="meta-pill">+${entry.marksCorrect} / &minus;${entry.marksWrong}</span>
             </div>
           </div>
 
-          <div class="paper-card-stats">
-            <span>Attempts: <strong>${paperAttempts.length}</strong></span>
-            <span>Best Score: <strong>${bestScore !== null ? bestScore.toFixed(1) : '—'}</strong></span>
-          </div>
+          ${
+            paperAttempts.length
+              ? `<div class="paper-card-stats">
+                   <span>Attempts: <strong>${paperAttempts.length}</strong></span>
+                   <span>Best: <strong>${bestScore.toFixed(1)} / ${maxMarks}</strong></span>
+                 </div>`
+              : ''
+          }
 
           <div class="paper-card-actions">
             ${
@@ -1029,7 +1069,7 @@
                 : ''
             }
             <button type="button" class="btn btn-primary" data-action="start" data-paper-id="${escapeHtml(entry.id)}">
-              ${canResume ? 'New Attempt' : 'Start Test'}
+              ${canResume ? 'Start Fresh' : 'Start Test &rarr;'}
             </button>
           </div>
         </article>
@@ -1043,11 +1083,11 @@
         const paperId = btn.getAttribute('data-paper-id');
         const action = btn.getAttribute('data-action');
         if (action === 'resume') {
-          resumeSavedAttempt(paperId);
+          await resumeSavedAttempt(paperId, btn);
         } else if (action === 'remove') {
           await removePaperFromLibrary(paperId);
         } else {
-          openInstructions(paperId);
+          await startPaperNow(paperId, btn);
         }
       });
     });
@@ -1061,8 +1101,8 @@
     if (active && active.paperId === paperId) clearActiveAttempt();
     await dbDeletePaper(paperId);
     renderScopeOptions();
+    renderResumeBanner();
     renderPapersGrid();
-    renderHfCatalog();
   }
 
   function renderHistoryTable() {
@@ -1110,44 +1150,7 @@
     });
   }
 
-  // ==================== INSTRUCTIONS VIEW ====================
-  function openInstructions(paperId) {
-    const fullPaper = getNormalizedPaper(paperId);
-    if (!fullPaper) return;
-    const scopedPaper = buildScopedPaper(fullPaper, state.selectedScope);
-    if (!scopedPaper.questions.length) {
-      alert(`This paper has no questions in "${state.selectedScope}". Switch Paper Scope to Full Paper.`);
-      return;
-    }
-
-    state.pendingPaper = { paper: scopedPaper, fullSectionCount: fullPaper.sections.length };
-
-    $('inst-paper-title').textContent = scopedPaper.title;
-    $('inst-mode-badge').textContent =
-      state.selectedMode === 'exam' ? 'Exam Mode (Timed)' : 'Practice Mode (Untimed)';
-
-    const totalQ = scopedPaper.questions.length;
-    const marksCorrect = scopedPaper.marksCorrect ?? MARKS_CORRECT;
-    const marksWrong = scopedPaper.marksWrong ?? MARKS_WRONG;
-    const fullMinutes = scopedPaper.durationMinutes || 60;
-    const durationMin =
-      state.selectedScope === 'ALL'
-        ? fullMinutes
-        : Math.max(1, Math.round(fullMinutes / Math.max(1, fullPaper.sections.length || 4)));
-    const maxMarks = totalQ * marksCorrect;
-
-    $('inst-summary-grid').innerHTML = `
-      <div class="inst-stat-box"><span>Questions</span><strong>${totalQ} Questions</strong></div>
-      <div class="inst-stat-box"><span>Maximum Marks</span><strong>${maxMarks} Marks</strong></div>
-      <div class="inst-stat-box"><span>Duration</span><strong>${
-        state.selectedMode === 'exam' ? `${durationMin} Minutes` : 'Untimed'
-      }</strong></div>
-      <div class="inst-stat-box"><span>Marking</span><strong>+${marksCorrect} / &minus;${marksWrong}</strong></div>
-    `;
-
-    switchView('view-instructions');
-  }
-
+  // ==================== INSTANT 1-CLICK START / RESUME ====================
   function buildScopedPaper(fullPaper, scope) {
     if (scope === 'ALL') return fullPaper;
     const filtered = fullPaper.questions
@@ -1160,23 +1163,28 @@
     };
   }
 
-  // ==================== START / RESUME EXAM ====================
-  function beginTestFromInstructions() {
-    if (!state.pendingPaper) return;
-    const { paper, fullSectionCount } = state.pendingPaper;
+  async function startPaperNow(paperId, btnEl) {
+    const ok = await ensurePaperCached(paperId, btnEl);
+    if (!ok) return;
+
+    const fullPaper = getNormalizedPaper(paperId);
+    if (!fullPaper) return;
+
+    const scopedPaper = buildScopedPaper(fullPaper, state.selectedScope);
+    if (!scopedPaper.questions.length) {
+      alert(`This paper has no questions in "${state.selectedScope}". Switch Paper Scope to Full Paper.`);
+      return;
+    }
+
     const mode = state.selectedMode;
     const scope = state.selectedScope;
-    const fullMinutes = paper.durationMinutes || 60;
+    const fullMinutes = scopedPaper.durationMinutes || 60;
     const totalSeconds =
       scope === 'ALL'
         ? fullMinutes * 60
-        : Math.max(60, Math.round((fullMinutes * 60) / Math.max(1, fullSectionCount || 4)));
+        : Math.max(60, Math.round((fullMinutes * 60) / Math.max(1, fullPaper.sections.length || 4)));
 
-    if ($('inst-fullscreen-chk').checked && document.documentElement.requestFullscreen) {
-      document.documentElement.requestFullscreen().catch(() => {});
-    }
-
-    const responses = paper.questions.map(() => ({
+    const responses = scopedPaper.questions.map(() => ({
       answer: null,
       marked: false,
       visited: false,
@@ -1185,7 +1193,7 @@
     }));
 
     startExamSession({
-      paper,
+      paper: scopedPaper,
       mode,
       scope,
       currentIndex: 0,
@@ -1196,9 +1204,12 @@
     });
   }
 
-  function resumeSavedAttempt(paperId) {
+  async function resumeSavedAttempt(paperId, btnEl) {
     const saved = getActiveAttempt();
     if (!saved || saved.paperId !== paperId) return;
+    const ok = await ensurePaperCached(paperId, btnEl);
+    if (!ok) return;
+
     const fullPaper = getNormalizedPaper(paperId);
     if (!fullPaper) return;
     const scopedPaper = buildScopedPaper(fullPaper, saved.scope || 'ALL');
@@ -1213,6 +1224,20 @@
       totalSeconds: saved.totalSeconds || 3600,
       responses: saved.responses,
     });
+  }
+
+  function exitExamToHome() {
+    if (state.exam) {
+      persistActiveAttempt();
+      stopTimer();
+      state.exam = null;
+    }
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    renderResumeBanner();
+    renderPapersGrid();
+    switchView('view-home');
   }
 
   function startExamSession(session) {
@@ -1277,6 +1302,10 @@
       clearInterval(state.timerInterval);
       state.timerInterval = null;
     }
+    if (state.autoNextTimer) {
+      clearTimeout(state.autoNextTimer);
+      state.autoNextTimer = null;
+    }
   }
 
   function updateTimerDisplay() {
@@ -1337,6 +1366,11 @@
 
   function selectOption(optIndex) {
     if (!state.exam) return;
+    if (state.autoNextTimer) {
+      clearTimeout(state.autoNextTimer);
+      state.autoNextTimer = null;
+    }
+
     const resp = state.exam.responses[state.exam.currentIndex];
     resp.answer = optIndex;
     resp.visited = true;
@@ -1345,6 +1379,17 @@
     renderSectionTabs();
     renderPalette();
     persistActiveAttempt();
+
+    if (
+      state.autoNext &&
+      state.exam.mode === 'exam' &&
+      state.exam.currentIndex < state.exam.paper.questions.length - 1
+    ) {
+      state.autoNextTimer = setTimeout(() => {
+        state.autoNextTimer = null;
+        if (state.exam) saveAndNext();
+      }, 180);
+    }
   }
 
   function clearResponse() {
@@ -1698,6 +1743,7 @@
 
     renderResultsView(paper, resultRecord);
     renderHistoryTable();
+    renderResumeBanner();
     renderPapersGrid();
   }
 
@@ -1997,12 +2043,41 @@
     $('btn-theme-home').addEventListener('click', toggleTheme);
     $('btn-theme-exam').addEventListener('click', toggleTheme);
 
-    document.querySelectorAll('.seg-btn[data-mode]').forEach((btn) => {
+    document.querySelectorAll('.mode-pill-btn[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.seg-btn[data-mode]').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.mode-pill-btn[data-mode]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         state.selectedMode = btn.getAttribute('data-mode');
       });
+    });
+
+    $('btn-toggle-import').addEventListener('click', () => {
+      $('import-drawer').classList.toggle('hidden');
+    });
+
+    $('btn-banner-resume').addEventListener('click', async () => {
+      const saved = getActiveAttempt();
+      if (saved) await resumeSavedAttempt(saved.paperId, $('btn-banner-resume'));
+    });
+
+    $('btn-banner-discard').addEventListener('click', () => {
+      if (confirm('Discard your unfinished test progress?')) {
+        clearActiveAttempt();
+        renderResumeBanner();
+        renderPapersGrid();
+      }
+    });
+
+    $('paper-search-input').addEventListener('input', (e) => {
+      state.paperSearch = e.target.value;
+      renderPapersGrid();
+    });
+
+    // Open import drawer automatically if user drags a file anywhere on Home
+    $('view-home').addEventListener('dragenter', (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        $('import-drawer').classList.remove('hidden');
+      }
     });
 
     $('section-scope-select').addEventListener('change', (e) => {
@@ -2053,15 +2128,15 @@
     dropzone.addEventListener('drop', handleDropEvent);
 
     $('btn-clear-library').addEventListener('click', async () => {
-      if (confirm('Remove all imported papers from this browser? Your attempt history will stay unless cleared separately.')) {
+      if (confirm('Remove all cached offline papers from this browser? Attempt history stays unless cleared separately.')) {
         state.library.forEach((p) => revokePaperBlobUrls(p.id));
         state.paperCache = {};
         state.library = [];
         clearActiveAttempt();
         await dbClearPapers();
         renderScopeOptions();
+        renderResumeBanner();
         renderPapersGrid();
-        renderHfCatalog();
         renderHistoryTable();
       }
     });
@@ -2077,11 +2152,6 @@
       }
     });
 
-    $('hf-search-input').addEventListener('input', (e) => {
-      state.hfSearch = e.target.value;
-      renderHfCatalog();
-    });
-
     $('btn-clear-history').addEventListener('click', () => {
       if (confirm('Clear all saved attempt history from this browser?')) {
         localStorage.removeItem(STORAGE_KEYS.HISTORY);
@@ -2090,9 +2160,22 @@
       }
     });
 
-    // Instructions
-    $('btn-back-to-home').addEventListener('click', () => switchView('view-home'));
-    $('btn-begin-test').addEventListener('click', beginTestFromInstructions);
+    // Exam controls
+    $('btn-exam-exit').addEventListener('click', exitExamToHome);
+    $('btn-exam-guide').addEventListener('click', () => {
+      $('modal-guide').classList.remove('hidden');
+    });
+    $('btn-exam-fullscreen').addEventListener('click', () => {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    });
+    $('chk-auto-next').addEventListener('change', (e) => {
+      state.autoNext = e.target.checked;
+      localStorage.setItem(STORAGE_KEYS.AUTO_NEXT, String(state.autoNext));
+    });
 
     // Exam controls
     $('btn-prev-q').addEventListener('click', () => goToQuestion(state.exam.currentIndex - 1));
@@ -2131,12 +2214,16 @@
     });
 
     // Results actions & filters
-    $('btn-results-home').addEventListener('click', () => switchView('view-home'));
-    $('btn-retake-test').addEventListener('click', () => {
+    $('btn-results-home').addEventListener('click', () => {
+      renderResumeBanner();
+      renderPapersGrid();
+      switchView('view-home');
+    });
+    $('btn-retake-test').addEventListener('click', async () => {
       if (state.lastReviewedResult) {
         state.selectedScope = state.lastReviewedResult.result.scope || 'ALL';
         state.selectedMode = state.lastReviewedResult.result.mode || 'exam';
-        openInstructions(state.lastReviewedResult.paper.id);
+        await startPaperNow(state.lastReviewedResult.paper.id, $('btn-retake-test'));
       }
     });
 
@@ -2162,6 +2249,7 @@
       if (
         !$('modal-submit').classList.contains('hidden') ||
         !$('modal-qpaper').classList.contains('hidden') ||
+        !$('modal-guide').classList.contains('hidden') ||
         !$('modal-lightbox').classList.contains('hidden')
       ) {
         if (e.key === 'Escape') {

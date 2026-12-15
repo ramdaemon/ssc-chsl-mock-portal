@@ -289,11 +289,11 @@ body {
 }
 
 .home-main {
-  padding-top: 26px;
-  padding-bottom: 56px;
+  padding-top: 20px;
+  padding-bottom: 52px;
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 18px;
 }
 
 .hero-panel {
@@ -1781,6 +1781,180 @@ kbd {
 
 .hf-card-actions .btn {
   flex: 1;
+}
+
+/* ======================== STREAMLINED HOME UX ======================== */
+.resume-banner {
+  background: var(--warning-soft);
+  border: 1px solid var(--warning);
+  border-radius: 12px;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.resume-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.resume-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pill-amber {
+  background: var(--warning);
+  color: #ffffff;
+}
+
+.pill-saved {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.import-drawer {
+  animation: fadeSlideIn 0.16s ease;
+}
+
+@keyframes fadeSlideIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.dropzone-copy h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.drawer-split-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.drawer-split-inputs .dropzone-url-row {
+  border-top: none;
+  padding-top: 0;
+}
+
+.controls-strip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow-sm);
+}
+
+.mode-pills {
+  display: inline-flex;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 4px;
+}
+
+.mode-pill-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.mode-pill-btn small {
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.mode-pill-btn.active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.controls-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 240px;
+}
+
+.select-compact {
+  width: auto;
+  max-width: 230px;
+  padding: 7px 10px;
+  font-size: 0.85rem;
+}
+
+.search-compact {
+  max-width: 220px;
+  padding: 7px 11px;
+  font-size: 0.85rem;
+}
+
+.heading-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.auto-next-label {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  padding: 0 4px;
+}
+
+.skeleton-card {
+  min-height: 185px;
+  background: linear-gradient(90deg, var(--surface) 25%, var(--surface-alt) 50%, var(--surface) 75%);
+  background-size: 200% 100%;
+  animation: shimmerLoad 1.2s infinite;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+@keyframes shimmerLoad {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (max-width: 820px) {
+  .drawer-split-inputs {
+    grid-template-columns: 1fr;
+  }
+
+  .controls-right {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .select-compact,
+  .search-compact {
+    max-width: none;
+    flex: 1;
+  }
 }
 
 /* ======================== RESPONSIVE ======================== */
