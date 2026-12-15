@@ -37,6 +37,8 @@
     paperSearch: '',
     autoNext: false,
     autoNextTimer: null,
+    importIdleTimer: null,
+    importHovering: false,
     selectedMode: 'exam', // 'exam' | 'practice'
     selectedScope: 'ALL',
     exam: null,
@@ -84,12 +86,100 @@
     window.scrollTo(0, 0);
   }
 
+  const IMPORT_IDLE_MS = 10000;
+
+  function openImportDrawer() {
+    const drawer = $('import-drawer');
+    if (!drawer) return;
+    drawer.classList.remove('hidden');
+    scheduleImportDrawerAutoHide(IMPORT_IDLE_MS);
+  }
+
+  function closeImportDrawer() {
+    const drawer = $('import-drawer');
+    if (!drawer) return;
+    drawer.classList.add('hidden');
+    if (state.importIdleTimer) {
+      clearTimeout(state.importIdleTimer);
+      state.importIdleTimer = null;
+    }
+    const toast = $('import-status');
+    if (toast) {
+      toast.classList.add('hidden');
+      toast.textContent = '';
+    }
+  }
+
+  function scheduleImportDrawerAutoHide(delayMs = IMPORT_IDLE_MS) {
+    if (state.importIdleTimer) {
+      clearTimeout(state.importIdleTimer);
+      state.importIdleTimer = null;
+    }
+    const drawer = $('import-drawer');
+    if (!drawer || drawer.classList.contains('hidden')) return;
+
+    state.importIdleTimer = setTimeout(() => {
+      state.importIdleTimer = null;
+      if (drawer.classList.contains('hidden')) return;
+      const activeEl = document.activeElement;
+      const inputFocused = Boolean(activeEl && typeof drawer.contains === 'function' && drawer.contains(activeEl));
+      if (state.importHovering || inputFocused) {
+        scheduleImportDrawerAutoHide(IMPORT_IDLE_MS);
+        return;
+      }
+      closeImportDrawer();
+    }, delayMs);
+  }
+
   function showToast(message, type = 'info') {
     const toast = $('import-status');
     if (!toast) return;
     toast.textContent = message;
     toast.className = `import-status status-${type}`;
     toast.classList.remove('hidden');
+    scheduleImportDrawerAutoHide(type === 'success' ? 3500 : IMPORT_IDLE_MS);
+  }
+
+  function toFiniteNumber(val, fallback) {
+    if (val === null || val === undefined || val === '') return fallback;
+    const num = Number(val);
+    return Number.isFinite(num) ? num : fallback;
+  }
+
+  function toPositiveInt(val, fallback) {
+    const num = toFiniteNumber(val, NaN);
+    if (!Number.isFinite(num) || num < 1) return fallback;
+    return Math.floor(num);
+  }
+
+  function toNonNegInt(val, fallback) {
+    const num = toFiniteNumber(val, NaN);
+    if (!Number.isFinite(num) || num < 0) return fallback;
+    return Math.floor(num);
+  }
+
+  const ALLOWED_RASTER_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+  const ALLOWED_RASTER_MIME_RE = /^image\/(png|jpeg|webp|gif|bmp)$/i;
+  const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif|bmp);base64,[a-z0-9+/=]+$/i;
+  const HF_SLUG_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/;
+
+  function sanitizeRelativeAssetPath(rawPath) {
+    if (typeof rawPath !== 'string' && typeof rawPath !== 'number') return '';
+    const norm = String(rawPath).trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    if (!norm || /[\x00-\x1f?#]/.test(norm) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(norm)) {
+      return '';
+    }
+    const parts = norm.split('/').filter(Boolean);
+    if (!parts.length || parts.some((seg) => seg === '.' || seg === '..')) {
+      return '';
+    }
+    return parts.join('/');
+  }
+
+  function isAllowedDiagramBlob(path, blob) {
+    if (!blob || !ALLOWED_RASTER_EXT_RE.test(path || '')) return false;
+    if (!blob.type || blob.type === 'application/octet-stream') return true;
+    return ALLOWED_RASTER_MIME_RE.test(blob.type);
   }
 
   function guessMimeType(path) {
@@ -98,7 +188,7 @@
     if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
     if (lower.endsWith('.webp')) return 'image/webp';
     if (lower.endsWith('.gif')) return 'image/gif';
-    if (lower.endsWith('.svg')) return 'image/svg+xml';
+    if (lower.endsWith('.bmp')) return 'image/bmp';
     if (lower.endsWith('.json')) return 'application/json';
     return 'application/octet-stream';
   }
@@ -141,6 +231,14 @@
         reject(new Error('IndexedDB is not supported in this browser.'));
         return;
       }
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('IndexedDB open timed out.'));
+        }
+      }, 1500);
+
       const req = indexedDB.open(IDB_NAME, IDB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
@@ -148,8 +246,27 @@
           db.createObjectStore(IDB_STORE, { keyPath: 'id' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+      req.onsuccess = () => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolve(req.result);
+        }
+      };
+      req.onerror = () => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(req.error || new Error('Failed to open IndexedDB'));
+        }
+      };
+      req.onblocked = () => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(new Error('IndexedDB open blocked.'));
+        }
+      };
     });
   }
 
@@ -157,10 +274,17 @@
     try {
       const db = await openLibraryDb();
       return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve([]), 1500);
         const tx = db.transaction(IDB_STORE, 'readonly');
         const req = tx.objectStore(IDB_STORE).getAll();
-        req.onsuccess = () => resolve(req.result || []);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          clearTimeout(timer);
+          resolve(req.result || []);
+        };
+        req.onerror = () => {
+          clearTimeout(timer);
+          reject(req.error);
+        };
       });
     } catch (_) {
       return [];
@@ -206,16 +330,47 @@
   }
 
   // ==================== PURE CLIENT-SIDE ZIP EXTRACTOR ====================
-  async function inflateRawBytes(compressedBytes) {
+  const MAX_ZIP_FILE_BYTES = 50 * 1024 * 1024;
+  const MAX_ZIP_ENTRIES = 500;
+  const MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024;
+  const MAX_ZIP_TOTAL_BYTES = 100 * 1024 * 1024;
+
+  async function inflateRawBytes(compressedBytes, maxBytes = MAX_ZIP_ENTRY_BYTES) {
     if (typeof DecompressionStream === 'undefined') {
       throw new Error('This browser does not support DecompressionStream for .zip extraction. Please unzip the folder first and load the folder.');
     }
     const stream = new Blob([compressedBytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    const buf = await new Response(stream).arrayBuffer();
-    return new Uint8Array(buf);
+    const reader = stream.getReader();
+    const chunks = [];
+    let total = 0;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error('ZIP entry exceeds maximum allowed uncompressed size.');
+        }
+        chunks.push(value);
+      }
+    }
+
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
   }
 
   async function extractZipEntries(arrayBuffer) {
+    if (!arrayBuffer || arrayBuffer.byteLength > MAX_ZIP_FILE_BYTES) {
+      throw new Error('ZIP archive is too large (max 50 MB).');
+    }
+
     const bytes = new Uint8Array(arrayBuffer);
     const view = new DataView(arrayBuffer);
 
@@ -234,10 +389,17 @@
 
     const totalEntries = view.getUint16(eocdOffset + 10, true);
     const cdOffset = view.getUint32(eocdOffset + 16, true);
-    const decoder = new TextDecoder('utf-8');
+    if (totalEntries > MAX_ZIP_ENTRIES) {
+      throw new Error(`ZIP archive contains too many entries (max ${MAX_ZIP_ENTRIES}).`);
+    }
+    if (cdOffset >= bytes.length) {
+      throw new Error('Corrupted ZIP central directory offset.');
+    }
 
+    const decoder = new TextDecoder('utf-8');
     const extracted = [];
     let cursor = cdOffset;
+    let totalUncompressed = 0;
 
     for (let idx = 0; idx < totalEntries; idx += 1) {
       if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) {
@@ -246,19 +408,32 @@
 
       const method = view.getUint16(cursor + 10, true);
       const compressedSize = view.getUint32(cursor + 20, true);
+      const uncompressedSize = view.getUint32(cursor + 24, true);
       const nameLen = view.getUint16(cursor + 28, true);
       const extraLen = view.getUint16(cursor + 30, true);
       const commentLen = view.getUint16(cursor + 32, true);
       const localHeaderOffset = view.getUint32(cursor + 42, true);
 
+      if (cursor + 46 + nameLen + extraLen + commentLen > bytes.length) {
+        throw new Error('Corrupted ZIP central directory record.');
+      }
+
       const rawName = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
-      const cleanPath = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
       cursor += 46 + nameLen + extraLen + commentLen;
 
-      if (!cleanPath || cleanPath.endsWith('/') || cleanPath.startsWith('__MACOSX/')) {
+      const trimmedRaw = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!trimmedRaw || trimmedRaw.endsWith('/') || trimmedRaw.startsWith('__MACOSX/')) {
         continue;
       }
 
+      const cleanPath = sanitizeRelativeAssetPath(trimmedRaw);
+      if (!cleanPath) {
+        throw new Error(`Unsafe file path in ZIP archive: ${trimmedRaw}`);
+      }
+
+      if (localHeaderOffset + 30 > bytes.length) {
+        throw new Error(`Invalid ZIP local header offset for ${cleanPath}.`);
+      }
       if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
         continue;
       }
@@ -266,15 +441,31 @@
       const localNameLen = view.getUint16(localHeaderOffset + 26, true);
       const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
       const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      if (dataStart > bytes.length || compressedSize > bytes.length - dataStart) {
+        throw new Error(`Truncated or out-of-bounds ZIP payload for ${cleanPath}.`);
+      }
+      if (uncompressedSize > MAX_ZIP_ENTRY_BYTES || totalUncompressed + uncompressedSize > MAX_ZIP_TOTAL_BYTES) {
+        throw new Error('ZIP contents exceed maximum allowed uncompressed size.');
+      }
+
       const compressedSlice = bytes.subarray(dataStart, dataStart + compressedSize);
 
       let contentBytes;
       if (method === 0) {
+        if (compressedSlice.byteLength > MAX_ZIP_ENTRY_BYTES) {
+          throw new Error(`ZIP entry exceeds max size: ${cleanPath}`);
+        }
         contentBytes = compressedSlice;
       } else if (method === 8) {
-        contentBytes = await inflateRawBytes(compressedSlice);
+        const remainingBudget = Math.min(MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES - totalUncompressed);
+        contentBytes = await inflateRawBytes(compressedSlice, remainingBudget);
       } else {
         throw new Error(`Unsupported ZIP compression method (${method}) for ${cleanPath}.`);
+      }
+
+      totalUncompressed += contentBytes.byteLength;
+      if (totalUncompressed > MAX_ZIP_TOTAL_BYTES) {
+        throw new Error('ZIP contents exceed total allowed uncompressed size.');
       }
 
       extracted.push({
@@ -287,33 +478,55 @@
   }
 
   // ==================== CLIENT-SIDE PAPER IMPORTER ====================
+  function sanitizeSectionDurations(rawDurations) {
+    if (!rawDurations || typeof rawDurations !== 'object' || Array.isArray(rawDurations)) {
+      return null;
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(rawDurations)) {
+      const mins = toFiniteNumber(v, NaN);
+      if (Number.isFinite(mins) && mins > 0) {
+        clean[String(k)] = mins;
+      }
+    }
+    return Object.keys(clean).length ? clean : null;
+  }
+
   function buildPaperRecord(raw, paperId, assetBlobs, baseRemoteUrl = null) {
-    if (!raw || !Array.isArray(raw.questions) || raw.questions.length === 0) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.questions) || raw.questions.length === 0) {
       throw new Error('Invalid paper JSON: missing a non-empty "questions" array.');
     }
+    if (raw.questions.length > 2000) {
+      throw new Error('Paper exceeds maximum supported question count (2000).');
+    }
 
-    const meta = raw.metadata || {};
+    const meta = raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {};
     const questions = raw.questions;
     const sections =
       Array.isArray(meta.sections) && meta.sections.length
-        ? meta.sections
-        : Array.from(new Set(questions.map((q) => q.section).filter(Boolean)));
+        ? meta.sections.map((s) => String(s))
+        : Array.from(new Set(questions.map((q) => (q && q.section ? String(q.section) : '')).filter(Boolean)));
 
-    const title =
+    const title = String(
       meta.title ||
-      (meta.exam_name && meta.exam_date ? `${meta.exam_name} — ${meta.exam_date}` : paperId);
+        (meta.exam_name && meta.exam_date ? `${meta.exam_name} — ${meta.exam_date}` : paperId)
+    );
+
+    const examDate = meta.exam_date ? String(meta.exam_date) : '';
+    const examTime = meta.exam_time ? String(meta.exam_time) : '10:00 AM - 11:00 AM';
 
     return {
-      id: paperId,
+      id: String(paperId),
       title,
-      shortTitle: meta.exam_date ? `${meta.exam_date}${meta.exam_time ? ` • ${meta.exam_time}` : ''}` : title,
-      examDate: meta.exam_date || '',
-      examTime: meta.exam_time || '10:00 AM - 11:00 AM',
+      shortTitle: examDate ? `${examDate}${meta.exam_time ? ` • ${examTime}` : ''}` : title,
+      examDate,
+      examTime,
       totalQuestions: questions.length,
       sectionCount: sections.length,
-      durationMinutes: Number(meta.duration_minutes) || 60,
-      marksCorrect: meta.marks_correct != null ? Number(meta.marks_correct) : MARKS_CORRECT,
-      marksWrong: meta.marks_wrong != null ? Number(meta.marks_wrong) : MARKS_WRONG,
+      durationMinutes: toPositiveInt(meta.duration_minutes, 60),
+      sectionDurations: sanitizeSectionDurations(meta.section_durations),
+      marksCorrect: toFiniteNumber(meta.marks_correct, MARKS_CORRECT),
+      marksWrong: toFiniteNumber(meta.marks_wrong, MARKS_WRONG),
       baseRemoteUrl,
       addedAt: Date.now(),
       raw,
@@ -322,11 +535,13 @@
   }
 
   async function importVirtualEntries(virtualEntries, fallbackLabel) {
-    // Normalize paths
-    const normalized = virtualEntries.map((item) => ({
-      path: item.path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''),
-      blob: item.blob,
-    }));
+    // Normalize & reject unsafe traversal paths
+    const normalized = virtualEntries
+      .map((item) => ({
+        path: sanitizeRelativeAssetPath(item.path),
+        blob: item.blob,
+      }))
+      .filter((item) => Boolean(item.path));
 
     const jsonEntries = normalized.filter((item) => {
       const lower = item.path.toLowerCase();
@@ -348,6 +563,9 @@
     const importedPapers = [];
 
     for (const qEntry of jsonEntries) {
+      if (qEntry.blob && qEntry.blob.size > MAX_ZIP_ENTRY_BYTES) {
+        throw new Error('questions.json exceeds maximum allowed size (20 MB).');
+      }
       const text = await qEntry.blob.text();
       const raw = JSON.parse(text);
       const slashIdx = qEntry.path.lastIndexOf('/');
@@ -534,10 +752,15 @@
   function parseHfRepoSlug(input) {
     const val = (input || '').trim();
     if (!val) return '';
+    let candidate = val;
     const urlMatch = val.match(/huggingface\.co\/datasets\/([^/]+\/[^/?#]+)/i);
-    if (urlMatch) return urlMatch[1];
-    const slugMatch = val.match(/^([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+)$/);
-    return slugMatch ? slugMatch[1] : '';
+    if (urlMatch) {
+      candidate = urlMatch[1];
+    }
+    if (!HF_SLUG_RE.test(candidate)) return '';
+    const [owner, repo] = candidate.split('/');
+    if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return '';
+    return candidate;
   }
 
   function showCatalogStatus(message, type = 'info', htmlLink = null) {
@@ -550,9 +773,22 @@
     }
     el.className = `import-status status-${type}`;
     el.innerHTML = htmlLink
-      ? `${escapeHtml(message)} <a href="${escapeHtml(htmlLink.href)}" target="_blank" rel="noopener" style="text-decoration:underline;font-weight:700;margin-left:6px;color:inherit;">${escapeHtml(htmlLink.label)}</a>`
+      ? `${escapeHtml(message)} <a href="${escapeHtml(htmlLink.href)}" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;font-weight:700;margin-left:6px;color:inherit;">${escapeHtml(htmlLink.label)}</a>`
       : escapeHtml(message);
     el.classList.remove('hidden');
+  }
+
+  async function fetchWithTimeout(url, timeoutMs = 10000) {
+    if (typeof AbortController === 'undefined') {
+      return fetch(url);
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function loadHfCatalog(repoInput) {
@@ -575,28 +811,46 @@
     try {
       let papers = null;
 
-      // 1. Try catalog.json via plain GET (no custom headers)
-      try {
-        const catRes = await fetch(`https://huggingface.co/datasets/${slug}/resolve/main/catalog.json`);
-        if (catRes.ok) {
-          const catData = await catRes.json();
-          if (catData && Array.isArray(catData.papers)) {
-            papers = catData.papers.map((p) => ({
-              id: p.id,
-              title: p.title || p.id,
-              exam_date: p.exam_date || '',
-              exam_time: p.exam_time || '10:00 AM - 11:00 AM',
-              total_questions: p.total_questions || 100,
-              section_count: p.section_count || 4,
-              duration_minutes: p.duration_minutes || 60,
-              marks_correct: p.marks_correct != null ? p.marks_correct : MARKS_CORRECT,
-              marks_wrong: p.marks_wrong != null ? p.marks_wrong : MARKS_WRONG,
-              size_bytes: p.size_bytes || 0,
-              zip_path: p.zip_path || `papers/${p.id}.zip`,
-            }));
+      // 1. Try catalog.json via plain GET (resolve/main then raw/main)
+      const catalogUrls = [
+        `https://huggingface.co/datasets/${slug}/resolve/main/catalog.json`,
+        `https://huggingface.co/datasets/${slug}/raw/main/catalog.json`,
+      ];
+      for (const catUrl of catalogUrls) {
+        try {
+          const catRes = await fetchWithTimeout(catUrl, 8000);
+          if (catRes.ok) {
+            const catData = await catRes.json();
+            if (catData && Array.isArray(catData.papers)) {
+              papers = catData.papers
+                .filter((p) => p && typeof p === 'object' && p.id)
+                .map((p) => {
+                  const id = String(p.id);
+                  const rawZipPath = p.zip_path ? String(p.zip_path) : `papers/${id}.zip`;
+                  const safeZipPath = sanitizeRelativeAssetPath(rawZipPath);
+                  if (!safeZipPath || !safeZipPath.toLowerCase().endsWith('.zip')) {
+                    return null;
+                  }
+                  return {
+                    id,
+                    title: String(p.title || id),
+                    exam_date: p.exam_date ? String(p.exam_date) : '',
+                    exam_time: p.exam_time ? String(p.exam_time) : '10:00 AM - 11:00 AM',
+                    total_questions: toPositiveInt(p.total_questions, 100),
+                    section_count: toPositiveInt(p.section_count, 4),
+                    duration_minutes: toPositiveInt(p.duration_minutes, 60),
+                    marks_correct: toFiniteNumber(p.marks_correct, MARKS_CORRECT),
+                    marks_wrong: toFiniteNumber(p.marks_wrong, MARKS_WRONG),
+                    size_bytes: toNonNegInt(p.size_bytes, 0),
+                    zip_path: safeZipPath,
+                  };
+                })
+                .filter(Boolean);
+              break;
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
 
       // 2. Fallback: query Hub tree API for .zip files under papers/ or root
       if (!papers) {
@@ -605,33 +859,39 @@
           const apiUrl = sub
             ? `https://huggingface.co/api/datasets/${slug}/tree/main/${sub}`
             : `https://huggingface.co/api/datasets/${slug}/tree/main`;
-          const treeRes = await fetch(apiUrl);
-          if (treeRes.ok) {
-            const items = await treeRes.json();
-            const zips = (items || []).filter(
-              (it) => it.type === 'file' && String(it.path || '').toLowerCase().endsWith('.zip')
-            );
-            if (zips.length) {
-              papers = zips.map((it) => {
-                const fileName = it.path.split('/').pop();
-                const id = fileName.replace(/\.zip$/i, '');
-                return {
-                  id,
-                  title: id.replace(/_/g, ' '),
-                  exam_date: '',
-                  exam_time: '',
-                  total_questions: 100,
-                  section_count: 4,
-                  duration_minutes: 60,
-                  marks_correct: MARKS_CORRECT,
-                  marks_wrong: MARKS_WRONG,
-                  size_bytes: it.size || 0,
-                  zip_path: it.path,
-                };
-              });
-              break;
+          try {
+            const treeRes = await fetchWithTimeout(apiUrl, 8000);
+            if (treeRes.ok) {
+              const items = await treeRes.json();
+              const zips = (items || []).filter(
+                (it) => it.type === 'file' && String(it.path || '').toLowerCase().endsWith('.zip')
+              );
+              if (zips.length) {
+                papers = zips
+                  .map((it) => {
+                    const safeZipPath = sanitizeRelativeAssetPath(it.path);
+                    if (!safeZipPath) return null;
+                    const fileName = safeZipPath.split('/').pop();
+                    const id = fileName.replace(/\.zip$/i, '');
+                    return {
+                      id,
+                      title: id.replace(/_/g, ' '),
+                      exam_date: '',
+                      exam_time: '',
+                      total_questions: 100,
+                      section_count: 4,
+                      duration_minutes: 60,
+                      marks_correct: MARKS_CORRECT,
+                      marks_wrong: MARKS_WRONG,
+                      size_bytes: toNonNegInt(it.size, 0),
+                      zip_path: safeZipPath,
+                    };
+                  })
+                  .filter(Boolean);
+                break;
+              }
             }
-          }
+          } catch (_) {}
         }
       }
 
@@ -665,9 +925,16 @@
     }
 
     const remote = state.hfCatalog.find((p) => p.id === paperId);
-    if (!remote || !state.hfRepo) return false;
+    if (!remote || !state.hfRepo || !HF_SLUG_RE.test(state.hfRepo)) return false;
 
-    const zipUrl = `https://huggingface.co/datasets/${state.hfRepo}/resolve/main/${remote.zip_path}`;
+    const safeZipPath = sanitizeRelativeAssetPath(remote.zip_path);
+    if (!safeZipPath || !safeZipPath.toLowerCase().endsWith('.zip')) {
+      showCatalogStatus(`Invalid package path for "${remote.title}".`, 'error');
+      return false;
+    }
+
+    const encodedZipPath = safeZipPath.split('/').map(encodeURIComponent).join('/');
+    const zipUrl = `https://huggingface.co/datasets/${state.hfRepo}/resolve/main/${encodedZipPath}`;
     const downloadUrl = `${zipUrl}?download=true`;
     const origText = btnEl ? btnEl.textContent : '';
     if (btnEl) {
@@ -677,8 +944,12 @@
 
     showCatalogStatus('');
     try {
-      const res = await fetch(zipUrl);
+      const res = await fetchWithTimeout(zipUrl, 30000);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const contentLen = Number(res.headers.get('content-length') || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_ZIP_FILE_BYTES) {
+        throw new Error('Remote archive exceeds maximum allowed size (50 MB).');
+      }
       const buf = await res.arrayBuffer();
       const entries = await extractZipEntries(buf);
       await importVirtualEntries(entries, remote.id);
@@ -691,7 +962,7 @@
         'error',
         { href: downloadUrl, label: 'Download .ZIP & drop in + Import ↗' }
       );
-      $('import-drawer').classList.remove('hidden');
+      openImportDrawer();
       return false;
     } finally {
       if (btnEl) {
@@ -721,10 +992,23 @@
       return;
     }
 
+    const isLocalHttp =
+      parsedUrl.protocol === 'http:' &&
+      (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1');
+    if (parsedUrl.protocol !== 'https:' && !isLocalHttp) {
+      showToast('Only HTTPS URLs (or localhost for local testing) are supported.', 'error');
+      return;
+    }
+
     showToast('Downloading paper from URL...', 'info');
     try {
-      const res = await fetch(parsedUrl.href);
+      const res = await fetchWithTimeout(parsedUrl.href, 30000);
       if (!res.ok) throw new Error(`HTTP ${res.status} while fetching URL`);
+
+      const contentLen = Number(res.headers.get('content-length') || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_ZIP_FILE_BYTES) {
+        throw new Error('Remote file exceeds maximum allowed size (50 MB).');
+      }
 
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       const isZip = parsedUrl.pathname.toLowerCase().endsWith('.zip') || contentType.includes('zip');
@@ -772,20 +1056,47 @@
   }
 
   function resolveDiagramSource(record, relPath, urlBucket) {
-    if (!relPath) return null;
-    if (/^(https?:|data:|blob:)/i.test(relPath)) return relPath;
+    if (!relPath || typeof relPath !== 'string') return null;
+    const trimmed = relPath.trim();
+    if (!trimmed) return null;
 
-    const cleanRel = String(relPath).replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    if (/^data:/i.test(trimmed)) {
+      return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : null;
+    }
+
+    if (/^https:\/\//i.test(trimmed)) {
+      if (record.baseRemoteUrl) {
+        try {
+          if (new URL(trimmed).origin === new URL(record.baseRemoteUrl).origin) {
+            return trimmed;
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+      return null;
+    }
+
+    const cleanRel = sanitizeRelativeAssetPath(trimmed);
+    if (!cleanRel) return null;
+
     const blob = record.assets && record.assets[cleanRel];
     if (blob) {
+      if (!isAllowedDiagramBlob(cleanRel, blob)) return null;
       const objUrl = URL.createObjectURL(blob);
       urlBucket.push(objUrl);
       return objUrl;
     }
 
-    if (record.baseRemoteUrl) {
+    if (record.baseRemoteUrl && ALLOWED_RASTER_EXT_RE.test(cleanRel)) {
       try {
-        return new URL(cleanRel, record.baseRemoteUrl).href;
+        const base = new URL(record.baseRemoteUrl);
+        const resolved = new URL(cleanRel, base);
+        if (resolved.origin === base.origin && (resolved.protocol === 'https:' || base.hostname === 'localhost' || base.hostname === '127.0.0.1')) {
+          return resolved.href;
+        }
       } catch (_) {}
     }
 
@@ -805,25 +1116,28 @@
     const urlBucket = [];
 
     const questions = (raw.questions || []).map((q, idx) => {
-      const normalizedOptions = (q.options || []).map((opt, optIdx) => ({
-        index: opt.index || optIdx + 1,
-        text: opt.text || null,
-        diagram: resolveDiagramSource(record, opt.diagram, urlBucket),
+      const normalizedOptions = (Array.isArray(q.options) ? q.options : []).map((opt, optIdx) => ({
+        index: toPositiveInt(opt && opt.index, optIdx + 1),
+        text: opt && opt.text != null ? String(opt.text) : null,
+        diagram: resolveDiagramSource(record, opt && opt.diagram, urlBucket),
       }));
+
+      const rawCorrect = toPositiveInt(q.correct_option, 1);
+      const safeCorrect = [1, 2, 3, 4].includes(rawCorrect) ? rawCorrect : 1;
 
       return {
         uid: idx,
-        sourceId: q.id || `q_${idx + 1}`,
-        section: q.section || 'General',
-        questionNumber: q.question_number || idx + 1,
+        sourceId: q.id != null ? String(q.id) : `q_${idx + 1}`,
+        section: q.section ? String(q.section) : 'General',
+        questionNumber: toPositiveInt(q.question_number, idx + 1),
         globalNumber: idx + 1,
-        questionText: q.question_text || '',
-        passage: q.passage || null,
+        questionText: q.question_text != null ? String(q.question_text) : '',
+        passage: q.passage != null ? String(q.passage) : null,
         diagram: resolveDiagramSource(record, q.diagram, urlBucket),
-        diagramDescription: q.diagram_description || null,
-        explanation: q.explanation || null,
+        diagramDescription: q.diagram_description != null ? String(q.diagram_description) : null,
+        explanation: q.explanation != null ? String(q.explanation) : null,
         options: normalizedOptions,
-        correctOption: Number(q.correct_option) || 1,
+        correctOption: safeCorrect,
       };
     });
 
@@ -835,15 +1149,16 @@
     state.blobUrlsByPaper[paperId] = urlBucket;
 
     const normalized = {
-      id: record.id,
-      title: record.title,
-      shortTitle: record.shortTitle,
-      examName: meta.exam_name || 'SSC CHSL Tier I',
-      examDate: meta.exam_date || 'N/A',
-      examTime: meta.exam_time || '10:00 AM - 11:00 AM',
-      durationMinutes: Number(meta.duration_minutes) || 60,
-      marksCorrect: meta.marks_correct != null ? Number(meta.marks_correct) : MARKS_CORRECT,
-      marksWrong: meta.marks_wrong != null ? Number(meta.marks_wrong) : MARKS_WRONG,
+      id: String(record.id),
+      title: String(record.title),
+      shortTitle: String(record.shortTitle),
+      examName: meta.exam_name ? String(meta.exam_name) : 'SSC CHSL Tier I',
+      examDate: meta.exam_date ? String(meta.exam_date) : 'N/A',
+      examTime: meta.exam_time ? String(meta.exam_time) : '10:00 AM - 11:00 AM',
+      durationMinutes: toPositiveInt(meta.duration_minutes, 60),
+      sectionDurations: sanitizeSectionDurations(meta.section_durations),
+      marksCorrect: toFiniteNumber(meta.marks_correct, MARKS_CORRECT),
+      marksWrong: toFiniteNumber(meta.marks_wrong, MARKS_WRONG),
       sections,
       questions,
     };
@@ -855,7 +1170,17 @@
   // ==================== STORAGE: HISTORY & ACTIVE ATTEMPT ====================
   function getHistory() {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEYS.HISTORY) || '[]');
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.HISTORY) || '[]');
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.paperId === 'string' &&
+          Number.isFinite(Number(item.score)) &&
+          Number.isFinite(Number(item.maxMarks)) &&
+          Number.isFinite(Number(item.accuracy))
+      );
     } catch (_) {
       return [];
     }
@@ -869,7 +1194,11 @@
 
   function getActiveAttempt() {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEYS.ACTIVE_ATTEMPT) || 'null');
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.ACTIVE_ATTEMPT) || 'null');
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.paperId !== 'string') {
+        return null;
+      }
+      return parsed;
     } catch (_) {
       return null;
     }
@@ -886,6 +1215,10 @@
       remainingSeconds: state.exam.remainingSeconds,
       elapsedSeconds: state.exam.elapsedSeconds,
       totalSeconds: state.exam.totalSeconds,
+      isSectionalTimed: Boolean(state.exam.isSectionalTimed),
+      activeSectionIndex: state.exam.activeSectionIndex || 0,
+      sectionRemaining: state.exam.sectionRemaining || null,
+      sectionTotal: state.exam.sectionTotal || null,
       responses: state.exam.responses,
       savedAt: Date.now(),
     };
@@ -900,22 +1233,59 @@
 
   // ==================== HOME VIEW RENDERING ====================
   async function initHome() {
-    state.autoNext = localStorage.getItem(STORAGE_KEYS.AUTO_NEXT) === 'true';
-    if ($('chk-auto-next')) $('chk-auto-next').checked = state.autoNext;
+    try {
+      state.autoNext = localStorage.getItem(STORAGE_KEYS.AUTO_NEXT) === 'true';
+      if ($('chk-auto-next')) $('chk-auto-next').checked = state.autoNext;
 
-    const stored = await dbGetAllPapers();
-    state.library = stored.sort(
-      (a, b) => (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
-    );
-    renderScopeOptions();
-    renderResumeBanner();
-    renderPapersGrid();
-    renderHistoryTable();
+      const savedRepo = localStorage.getItem(STORAGE_KEYS.HF_REPO) || DEFAULT_HF_REPO;
+      if (savedRepo) {
+        $('hf-repo-input').value = savedRepo;
+        loadHfCatalog(savedRepo);
+      } else {
+        renderPapersGrid();
+      }
 
-    const savedRepo = localStorage.getItem(STORAGE_KEYS.HF_REPO) || DEFAULT_HF_REPO;
-    if (savedRepo) {
-      $('hf-repo-input').value = savedRepo;
-      loadHfCatalog(savedRepo);
+      renderScopeOptions();
+      renderResumeBanner();
+      renderHistoryTable();
+
+      const stored = await dbGetAllPapers();
+      state.library = stored.sort(
+        (a, b) => (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
+      );
+      renderScopeOptions();
+      renderResumeBanner();
+      renderPapersGrid();
+      renderHistoryTable();
+    } catch (err) {
+      showCatalogStatus(`Startup error: ${err.message}`, 'error');
+    }
+  }
+
+  function renderScopeOptions() {
+    const select = $('section-scope-select');
+    const prev = state.selectedScope;
+    const allSections = new Set([
+      'English Language (Basic Knowledge)',
+      'General Intelligence',
+      'Quantitative Aptitude (Basic Arithmetic Skill)',
+      'General Awareness',
+    ]);
+    state.library.forEach((p) => {
+      const secs = (p.raw && p.raw.metadata && p.raw.metadata.sections) || [];
+      secs.forEach((s) => allSections.add(s));
+    });
+
+    const opts = ['<option value="ALL">Full Paper (All Sections)</option>'];
+    Array.from(allSections).forEach((sec) => {
+      opts.push(`<option value="${escapeHtml(sec)}">Section: ${escapeHtml(shortSection(sec))}</option>`);
+    });
+    select.innerHTML = opts.join('');
+    if (Array.from(allSections).includes(prev) || prev === 'ALL') {
+      select.value = prev;
+    } else {
+      state.selectedScope = 'ALL';
+      select.value = 'ALL';
     }
   }
 
@@ -928,10 +1298,18 @@
     }
     const answered = (saved.responses || []).filter((r) => r && r.answer !== null).length;
     const total = (saved.responses || []).length || 100;
-    const clock =
-      saved.mode === 'exam'
-        ? `${formatClock(saved.remainingSeconds ?? 0)} left`
-        : `${formatClock(saved.elapsedSeconds ?? 0)} elapsed`;
+    let clock;
+    if (saved.mode === 'exam') {
+      if (saved.isSectionalTimed && Array.isArray(saved.sectionRemaining)) {
+        const sIdx = saved.activeSectionIndex || 0;
+        const secRem = saved.sectionRemaining[sIdx] ?? saved.remainingSeconds ?? 0;
+        clock = `Sec ${sIdx + 1}/${saved.sectionRemaining.length} (${formatClock(secRem)} left)`;
+      } else {
+        clock = `${formatClock(saved.remainingSeconds ?? 0)} left`;
+      }
+    } else {
+      clock = `${formatClock(saved.elapsedSeconds ?? 0)} elapsed`;
+    }
 
     $('resume-banner-title').textContent = saved.paperTitle || saved.paperId;
     $('resume-banner-meta').textContent = `${answered}/${total} answered • ${clock}`;
@@ -1022,10 +1400,13 @@
     const cardsHtml = filtered.map((entry) => {
       const paperAttempts = history.filter((h) => h.paperId === entry.id);
       const bestScore = paperAttempts.length
-        ? Math.max(...paperAttempts.map((a) => a.score))
+        ? Math.max(...paperAttempts.map((a) => Number(a.score) || 0))
         : null;
       const canResume = activeSaved && activeSaved.paperId === entry.id;
-      const maxMarks = entry.totalQuestions * entry.marksCorrect;
+      const totalQ = toPositiveInt(entry.totalQuestions, 100);
+      const durMin = toPositiveInt(entry.durationMinutes, 60);
+      const marksCorrect = toFiniteNumber(entry.marksCorrect, MARKS_CORRECT);
+      const maxMarks = totalQ * marksCorrect;
 
       return `
         <article class="paper-card">
@@ -1036,7 +1417,7 @@
                 ${
                   entry.inLibrary
                     ? '<span class="pill-tag pill-saved">Saved Offline ✓</span>'
-                    : `<span class="pill-tag">${entry.totalQuestions} Qs</span>`
+                    : `<span class="pill-tag">${escapeHtml(totalQ)} Qs</span>`
                 }
                 ${
                   entry.inLibrary
@@ -1045,11 +1426,11 @@
                 }
               </div>
             </div>
-            <h3>${escapeHtml(entry.title)}</h3>
+            <h3>${escapeHtml(entry.title).replace(/(\(Shift\s+\d+\)|\(S\d+\))/gi, '<span class="nowrap">$1</span>')}</h3>
             <div class="paper-meta-list">
-              <span class="meta-pill">${entry.totalQuestions} Qs</span>
-              <span class="meta-pill">${entry.durationMinutes} Mins</span>
-              <span class="meta-pill">${maxMarks} Marks</span>
+              <span class="meta-pill">${escapeHtml(totalQ)} Qs</span>
+              <span class="meta-pill">${escapeHtml(durMin)} Mins</span>
+              <span class="meta-pill">${escapeHtml(maxMarks)} Marks</span>
             </div>
           </div>
 
@@ -1122,15 +1503,19 @@
           dateStyle: 'medium',
           timeStyle: 'short',
         });
-        const scopeLabel = item.scope === 'ALL' ? 'Full Paper' : shortSection(item.scope);
+        const scopeLabel = item.scope === 'ALL' ? 'Full Paper' : shortSection(String(item.scope || ''));
         const hasPaperInLib = state.library.some((p) => p.id === item.paperId);
+        const modeLabel = String(item.mode || 'exam').toUpperCase();
+        const scoreVal = Number(item.score || 0).toFixed(1);
+        const maxMarksVal = escapeHtml(item.maxMarks);
+        const accVal = Number(item.accuracy || 0).toFixed(1);
         return `
           <tr>
-            <td><strong>${escapeHtml(item.paperTitle)}</strong></td>
-            <td>${escapeHtml(item.mode.toUpperCase())} &bull; ${escapeHtml(scopeLabel)}</td>
-            <td><strong>${item.score.toFixed(1)}</strong> / ${item.maxMarks}</td>
-            <td>${item.accuracy.toFixed(1)}%</td>
-            <td>${formatClock(item.timeTakenSeconds)}</td>
+            <td><strong>${escapeHtml(item.paperTitle || item.paperId)}</strong></td>
+            <td>${escapeHtml(modeLabel)} &bull; ${escapeHtml(scopeLabel)}</td>
+            <td><strong>${scoreVal}</strong> / ${maxMarksVal}</td>
+            <td>${accVal}%</td>
+            <td>${formatClock(item.timeTakenSeconds || 0)}</td>
             <td>${escapeHtml(dateStr)}</td>
             <td>
               <button type="button" class="btn btn-outline btn-sm" data-history-idx="${idx}" ${
@@ -1163,6 +1548,45 @@
     };
   }
 
+  function buildSectionTimerPlan(scopedPaper, fullPaper, mode, scope) {
+    const fullMinutes = scopedPaper.durationMinutes || 60;
+    const fullSectionCount = Math.max(1, (fullPaper && fullPaper.sections.length) || scopedPaper.sections.length || 4);
+    const isSectionalTimed = mode === 'exam' && scopedPaper.sections.length > 1;
+
+    const sectionTotal = scopedPaper.sections.map((sec) => {
+      if (scopedPaper.sectionDurations && scopedPaper.sectionDurations[sec] != null) {
+        return Math.max(60, Math.round(Number(scopedPaper.sectionDurations[sec]) * 60));
+      }
+      if (scope === 'ALL') {
+        return Math.max(60, Math.round((fullMinutes * 60) / Math.max(1, scopedPaper.sections.length)));
+      }
+      return Math.max(60, Math.round((fullMinutes * 60) / fullSectionCount));
+    });
+
+    return {
+      isSectionalTimed,
+      sectionTotal,
+      totalSeconds: sectionTotal.reduce((acc, s) => acc + s, 0),
+    };
+  }
+
+  function getSectionBounds(sectionIdx) {
+    if (!state.exam) return { startIdx: 0, endIdx: 0, sectionName: '' };
+    const sections = state.exam.paper.sections;
+    const clamped = Math.max(0, Math.min(sectionIdx, sections.length - 1));
+    const sectionName = sections[clamped];
+    let startIdx = -1;
+    let endIdx = -1;
+    state.exam.paper.questions.forEach((q, i) => {
+      if (q.section === sectionName) {
+        if (startIdx === -1) startIdx = i;
+        endIdx = i;
+      }
+    });
+    if (startIdx === -1) return { startIdx: 0, endIdx: 0, sectionName };
+    return { startIdx, endIdx, sectionName };
+  }
+
   async function startPaperNow(paperId, btnEl) {
     const ok = await ensurePaperCached(paperId, btnEl);
     if (!ok) return;
@@ -1178,11 +1602,7 @@
 
     const mode = state.selectedMode;
     const scope = state.selectedScope;
-    const fullMinutes = scopedPaper.durationMinutes || 60;
-    const totalSeconds =
-      scope === 'ALL'
-        ? fullMinutes * 60
-        : Math.max(60, Math.round((fullMinutes * 60) / Math.max(1, fullPaper.sections.length || 4)));
+    const plan = buildSectionTimerPlan(scopedPaper, fullPaper, mode, scope);
 
     const responses = scopedPaper.questions.map(() => ({
       answer: null,
@@ -1196,10 +1616,14 @@
       paper: scopedPaper,
       mode,
       scope,
+      isSectionalTimed: plan.isSectionalTimed,
+      activeSectionIndex: 0,
+      sectionTotal: plan.sectionTotal,
+      sectionRemaining: [...plan.sectionTotal],
       currentIndex: 0,
-      remainingSeconds: totalSeconds,
+      remainingSeconds: plan.isSectionalTimed ? plan.sectionTotal[0] : plan.totalSeconds,
       elapsedSeconds: 0,
-      totalSeconds,
+      totalSeconds: plan.totalSeconds,
       responses,
     });
   }
@@ -1213,15 +1637,39 @@
     const fullPaper = getNormalizedPaper(paperId);
     if (!fullPaper) return;
     const scopedPaper = buildScopedPaper(fullPaper, saved.scope || 'ALL');
+    const mode = saved.mode || 'exam';
+    const scope = saved.scope || 'ALL';
+    const plan = buildSectionTimerPlan(scopedPaper, fullPaper, mode, scope);
+
+    const isSectionalTimed =
+      typeof saved.isSectionalTimed === 'boolean' ? saved.isSectionalTimed : plan.isSectionalTimed;
+    const activeSectionIndex = Math.max(
+      0,
+      Math.min(saved.activeSectionIndex || 0, scopedPaper.sections.length - 1)
+    );
+    const sectionTotal =
+      Array.isArray(saved.sectionTotal) && saved.sectionTotal.length === scopedPaper.sections.length
+        ? saved.sectionTotal
+        : plan.sectionTotal;
+    const sectionRemaining =
+      Array.isArray(saved.sectionRemaining) && saved.sectionRemaining.length === scopedPaper.sections.length
+        ? saved.sectionRemaining
+        : [...sectionTotal];
 
     startExamSession({
       paper: scopedPaper,
-      mode: saved.mode || 'exam',
-      scope: saved.scope || 'ALL',
+      mode,
+      scope,
+      isSectionalTimed,
+      activeSectionIndex,
+      sectionTotal,
+      sectionRemaining,
       currentIndex: Math.min(saved.currentIndex || 0, scopedPaper.questions.length - 1),
-      remainingSeconds: saved.remainingSeconds ?? 3600,
+      remainingSeconds: isSectionalTimed
+        ? sectionRemaining[activeSectionIndex]
+        : (saved.remainingSeconds ?? plan.totalSeconds),
       elapsedSeconds: saved.elapsedSeconds || 0,
-      totalSeconds: saved.totalSeconds || 3600,
+      totalSeconds: saved.totalSeconds || plan.totalSeconds,
       responses: saved.responses,
     });
   }
@@ -1251,10 +1699,12 @@
 
     $('exam-header-title').textContent = state.exam.paper.shortTitle || state.exam.paper.title;
     $('exam-mode-pill').textContent =
-      state.exam.mode === 'exam' ? 'Exam Mode' : 'Practice Mode';
-    $('timer-label').textContent = state.exam.mode === 'exam' ? 'Time Left' : 'Elapsed';
+      state.exam.mode === 'exam'
+        ? (state.exam.isSectionalTimed ? 'Exam • Sectional Timer' : 'Exam Mode')
+        : 'Practice Mode';
     $('btn-check-answer').classList.toggle('hidden', state.exam.mode !== 'practice');
     $('pause-overlay').classList.add('hidden');
+    $('exam-section-notice').classList.add('hidden');
     $('btn-pause-timer').textContent = 'Pause';
 
     renderSectionTabs();
@@ -1278,12 +1728,30 @@
       state.exam.elapsedSeconds += 1;
 
       if (state.exam.mode === 'exam') {
-        state.exam.remainingSeconds = Math.max(0, state.exam.remainingSeconds - 1);
-        updateTimerDisplay();
-        if (state.exam.remainingSeconds <= 0) {
-          stopTimer();
-          finalizeAndSubmit(true);
-          return;
+        if (state.exam.isSectionalTimed) {
+          const sIdx = state.exam.activeSectionIndex;
+          const nextRem = Math.max(0, (state.exam.sectionRemaining[sIdx] ?? 0) - 1);
+          state.exam.sectionRemaining[sIdx] = nextRem;
+          state.exam.remainingSeconds = nextRem;
+          updateTimerDisplay();
+
+          if (nextRem <= 0) {
+            if (sIdx < state.exam.paper.sections.length - 1) {
+              advanceToNextSection(true);
+            } else {
+              stopTimer();
+              finalizeAndSubmit(true);
+            }
+            return;
+          }
+        } else {
+          state.exam.remainingSeconds = Math.max(0, state.exam.remainingSeconds - 1);
+          updateTimerDisplay();
+          if (state.exam.remainingSeconds <= 0) {
+            stopTimer();
+            finalizeAndSubmit(true);
+            return;
+          }
         }
       } else {
         updateTimerDisplay();
@@ -1312,14 +1780,23 @@
     if (!state.exam) return;
     const box = $('timer-box');
     const disp = $('timer-display');
+    const labelEl = $('timer-label');
     box.classList.remove('warning', 'critical');
 
     if (state.exam.mode === 'exam') {
-      const rem = state.exam.remainingSeconds;
+      const rem = state.exam.isSectionalTimed
+        ? state.exam.sectionRemaining[state.exam.activeSectionIndex]
+        : state.exam.remainingSeconds;
+      if (state.exam.isSectionalTimed) {
+        labelEl.textContent = `Sec ${state.exam.activeSectionIndex + 1}/${state.exam.paper.sections.length}`;
+      } else {
+        labelEl.textContent = 'Time Left';
+      }
       disp.textContent = formatClock(rem);
-      if (rem <= 120) box.classList.add('critical');
-      else if (rem <= 600) box.classList.add('warning');
+      if (rem <= 60) box.classList.add('critical');
+      else if (rem <= 180) box.classList.add('warning');
     } else {
+      labelEl.textContent = 'Elapsed';
       disp.textContent = formatClock(state.exam.elapsedSeconds);
     }
   }
@@ -1347,6 +1824,11 @@
     const total = state.exam.paper.questions.length;
     if (idx < 0 || idx >= total) return;
 
+    if (state.exam.isSectionalTimed) {
+      const { startIdx, endIdx } = getSectionBounds(state.exam.activeSectionIndex);
+      if (idx < startIdx || idx > endIdx) return;
+    }
+
     state.exam.currentIndex = idx;
     state.exam.responses[idx].visited = true;
 
@@ -1360,8 +1842,96 @@
 
   function switchSection(sectionName) {
     if (!state.exam) return;
+    if (state.exam.isSectionalTimed) {
+      const activeSec = state.exam.paper.sections[state.exam.activeSectionIndex];
+      if (sectionName !== activeSec) return;
+    }
     const firstIdx = state.exam.paper.questions.findIndex((q) => q.section === sectionName);
     if (firstIdx !== -1) goToQuestion(firstIdx);
+  }
+
+  function showSectionNotice(msg) {
+    const notice = $('exam-section-notice');
+    if (!notice) return;
+    notice.innerHTML = `<span>${escapeHtml(msg)}</span><button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss notice">&times;</button>`;
+    notice.classList.remove('hidden');
+    const dismissBtn = notice.querySelector('button');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => notice.classList.add('hidden'));
+    }
+  }
+
+  function openNextSectionModal() {
+    if (!state.exam || !state.exam.isSectionalTimed) return;
+    const sIdx = state.exam.activeSectionIndex;
+    const sections = state.exam.paper.sections;
+    if (sIdx >= sections.length - 1) return;
+
+    const { startIdx, endIdx, sectionName } = getSectionBounds(sIdx);
+    const totalInSec = endIdx - startIdx + 1;
+    let answeredInSec = 0;
+    for (let i = startIdx; i <= endIdx; i += 1) {
+      if (state.exam.responses[i].answer !== null) answeredInSec += 1;
+    }
+
+    const remLeft = state.exam.sectionRemaining[sIdx] ?? 0;
+    const nextName = shortSection(sections[sIdx + 1]);
+    const nextDur = formatClock(state.exam.sectionTotal[sIdx + 1] ?? 900);
+
+    $('next-section-msg').innerHTML =
+      `You have answered <strong>${answeredInSec} of ${totalInSec}</strong> questions in <strong>${escapeHtml(
+        shortSection(sectionName)
+      )}</strong>.<br><br>Unused time (<strong>${formatClock(
+        remLeft
+      )}</strong>) will <strong>not</strong> carry over, and you cannot return to this section once you start <strong>${escapeHtml(
+        nextName
+      )} (${nextDur})</strong>.`;
+    $('modal-next-section').classList.remove('hidden');
+  }
+
+  function advanceToNextSection(autoExpired = false) {
+    if (!state.exam || !state.exam.isSectionalTimed) return;
+    const prevIdx = state.exam.activeSectionIndex;
+    const sections = state.exam.paper.sections;
+    if (prevIdx >= sections.length - 1) return;
+
+    if (state.autoNextTimer) {
+      clearTimeout(state.autoNextTimer);
+      state.autoNextTimer = null;
+    }
+    $('modal-next-section').classList.add('hidden');
+    $('modal-qpaper').classList.add('hidden');
+
+    const prevName = shortSection(sections[prevIdx]);
+    const nextIdx = prevIdx + 1;
+    state.exam.activeSectionIndex = nextIdx;
+    // Start next section with its own full untouched allocation (zero carryover)
+    const nextAlloc = state.exam.sectionTotal[nextIdx];
+    state.exam.sectionRemaining[nextIdx] = nextAlloc;
+    state.exam.remainingSeconds = nextAlloc;
+
+    const { startIdx, sectionName } = getSectionBounds(nextIdx);
+    state.exam.currentIndex = startIdx;
+    state.exam.responses[startIdx].visited = true;
+
+    renderSectionTabs();
+    renderCurrentQuestion();
+    renderPalette();
+    updateTimerDisplay();
+    persistActiveAttempt();
+    $('question-scroll-body').scrollTop = 0;
+
+    if (autoExpired) {
+      showSectionNotice(
+        `⏰ Time expired for ${prevName}. Unused time does not carry over — now in ${shortSection(
+          sectionName
+        )} (${formatClock(nextAlloc)}).`
+      );
+    } else {
+      showSectionNotice(
+        `Locked ${prevName}. Started ${shortSection(sectionName)} with ${formatClock(nextAlloc)}.`
+      );
+    }
   }
 
   function selectOption(optIndex) {
@@ -1380,10 +1950,14 @@
     renderPalette();
     persistActiveAttempt();
 
+    const maxBound = state.exam.isSectionalTimed
+      ? getSectionBounds(state.exam.activeSectionIndex).endIdx
+      : state.exam.paper.questions.length - 1;
+
     if (
       state.autoNext &&
       state.exam.mode === 'exam' &&
-      state.exam.currentIndex < state.exam.paper.questions.length - 1
+      state.exam.currentIndex < maxBound
     ) {
       state.autoNextTimer = setTimeout(() => {
         state.autoNextTimer = null;
@@ -1410,6 +1984,22 @@
     const resp = state.exam.responses[idx];
     if (resp.answer !== null) resp.marked = false;
 
+    if (state.exam.isSectionalTimed) {
+      const { endIdx } = getSectionBounds(state.exam.activeSectionIndex);
+      if (idx < endIdx) {
+        goToQuestion(idx + 1);
+      } else if (state.exam.activeSectionIndex < state.exam.paper.sections.length - 1) {
+        renderSectionTabs();
+        renderPalette();
+        openNextSectionModal();
+      } else {
+        renderSectionTabs();
+        renderPalette();
+        openSubmitModal();
+      }
+      return;
+    }
+
     const total = state.exam.paper.questions.length;
     if (idx < total - 1) {
       goToQuestion(idx + 1);
@@ -1426,8 +2016,11 @@
     state.exam.responses[idx].marked = true;
     state.exam.responses[idx].visited = true;
 
-    const total = state.exam.paper.questions.length;
-    if (idx < total - 1) {
+    const endBound = state.exam.isSectionalTimed
+      ? getSectionBounds(state.exam.activeSectionIndex).endIdx
+      : state.exam.paper.questions.length - 1;
+
+    if (idx < endBound) {
       goToQuestion(idx + 1);
     } else {
       renderSectionTabs();
@@ -1446,9 +2039,11 @@
   function renderSectionTabs() {
     const container = $('section-tabs');
     const currentQ = state.exam.paper.questions[state.exam.currentIndex];
+    const isSectional = Boolean(state.exam.isSectionalTimed);
+    const activeSecIdx = state.exam.activeSectionIndex || 0;
 
     container.innerHTML = state.exam.paper.sections
-      .map((secName) => {
+      .map((secName, sIdx) => {
         const secIndices = [];
         state.exam.paper.questions.forEach((q, i) => {
           if (q.section === secName) secIndices.push(i);
@@ -1456,18 +2051,36 @@
         const answeredCount = secIndices.filter(
           (i) => state.exam.responses[i].answer !== null
         ).length;
-        const isActive = currentQ.section === secName;
+
+        const isActive = isSectional ? sIdx === activeSecIdx : currentQ.section === secName;
+        const isPast = isSectional && sIdx < activeSecIdx;
+        const isFuture = isSectional && sIdx > activeSecIdx;
+        const locked = isPast || isFuture;
+
+        let prefix = '';
+        let badge = `${answeredCount}/${secIndices.length}`;
+        if (isPast) {
+          prefix = '✓ ';
+        } else if (isFuture) {
+          prefix = '🔒 ';
+          badge = formatClock(state.exam.sectionTotal[sIdx] ?? 900);
+        }
 
         return `
-          <button type="button" class="section-tab ${isActive ? 'active' : ''}" data-section="${escapeHtml(secName)}">
-            <span>${escapeHtml(shortSection(secName))}</span>
-            <span class="sec-count">${answeredCount}/${secIndices.length}</span>
+          <button
+            type="button"
+            class="section-tab ${isActive ? 'active' : ''} ${locked ? 'locked' : ''} ${isPast ? 'completed-sec' : ''}"
+            data-section="${escapeHtml(secName)}"
+            ${locked ? 'disabled title="Section locked (cannot switch or revisit sections)"' : ''}
+          >
+            <span>${prefix}${escapeHtml(shortSection(secName))}</span>
+            <span class="sec-count">${badge}</span>
           </button>
         `;
       })
       .join('');
 
-    container.querySelectorAll('.section-tab').forEach((btn) => {
+    container.querySelectorAll('.section-tab:not(:disabled)').forEach((btn) => {
       btn.addEventListener('click', () => switchSection(btn.getAttribute('data-section')));
     });
   }
@@ -1513,19 +2126,21 @@
     optionsEl.innerHTML = q.options
       .map((opt, oIdx) => {
         const isSelected = resp.answer === opt.index;
+        const safeOptIdx = escapeHtml(opt.index);
+        const safeOptLetter = escapeHtml(letters[oIdx] || opt.index);
         const textHtml = opt.text ? `<span>${escapeHtml(opt.text)}</span>` : '';
         const imgHtml = opt.diagram
-          ? `<div class="option-diagram-wrap"><img class="option-diagram-img" src="${escapeHtml(opt.diagram)}" alt="Option ${opt.index}" /></div>`
+          ? `<div class="option-diagram-wrap"><img class="option-diagram-img" src="${escapeHtml(opt.diagram)}" alt="Option ${safeOptIdx}" /></div>`
           : '';
 
         return `
-          <button type="button" class="option-card ${isSelected ? 'selected' : ''}" data-opt-index="${opt.index}" role="radio" aria-checked="${isSelected}">
-            <span class="option-index">${letters[oIdx] || opt.index}</span>
+          <button type="button" class="option-card ${isSelected ? 'selected' : ''}" data-opt-index="${safeOptIdx}" role="radio" aria-checked="${isSelected}">
+            <span class="option-index">${safeOptLetter}</span>
             <div class="option-body">
               ${textHtml}
               ${imgHtml}
             </div>
-            <span class="option-kbd">${opt.index}</span>
+            <span class="option-kbd">${safeOptIdx}</span>
           </button>
         `;
       })
@@ -1537,8 +2152,24 @@
       });
     });
 
-    $('btn-prev-q').disabled = idx === 0;
-    $('btn-save-next').textContent = idx === total - 1 ? 'Save & Finish' : 'Save & Next →';
+    const minBound = state.exam.isSectionalTimed
+      ? getSectionBounds(state.exam.activeSectionIndex).startIdx
+      : 0;
+    const maxBound = state.exam.isSectionalTimed
+      ? getSectionBounds(state.exam.activeSectionIndex).endIdx
+      : total - 1;
+    const hasNextSection =
+      state.exam.isSectionalTimed &&
+      state.exam.activeSectionIndex < state.exam.paper.sections.length - 1;
+
+    $('btn-prev-q').disabled = idx <= minBound;
+    $('btn-next-section').classList.toggle('hidden', !hasNextSection);
+
+    if (idx >= maxBound) {
+      $('btn-save-next').textContent = hasNextSection ? 'Finish Section →' : 'Save & Finish';
+    } else {
+      $('btn-save-next').textContent = 'Save & Next →';
+    }
 
     renderPracticeFeedback();
   }
@@ -1614,9 +2245,10 @@
       .map(({ q, idx }) => {
         const st = getQuestionPaletteState(idx);
         const isCurrent = idx === state.exam.currentIndex;
+        const safeQNum = escapeHtml(q.questionNumber);
         return `
-          <button type="button" class="q-badge state-${st} ${isCurrent ? 'current' : ''}" data-q-idx="${idx}" title="Question ${q.questionNumber}">
-            ${q.questionNumber}
+          <button type="button" class="q-badge state-${st} ${isCurrent ? 'current' : ''}" data-q-idx="${idx}" title="Question ${safeQNum}">
+            ${safeQNum}
           </button>
         `;
       })
@@ -1686,11 +2318,12 @@
       .filter(({ q }) => q.section === currentSec)
       .map(({ q, idx }) => {
         const st = getQuestionPaletteState(idx);
+        const safeQNum = escapeHtml(q.questionNumber);
         return `
           <div class="qpaper-item" data-jump-idx="${idx}">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-              <strong>Q${q.questionNumber}.</strong>
-              <span class="q-badge sm state-${st}">${q.questionNumber}</span>
+              <strong>Q${safeQNum}.</strong>
+              <span class="q-badge sm state-${st}">${safeQNum}</span>
             </div>
             <div style="font-size:0.9rem;color:var(--text-muted);">${escapeHtml(q.questionText)}</div>
           </div>
@@ -1713,6 +2346,14 @@
 
   function openLightbox(src) {
     if (!src) return;
+    if (
+      !/^blob:/i.test(src) &&
+      !/^https:\/\//i.test(src) &&
+      !SAFE_DATA_IMAGE_RE.test(src) &&
+      !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(src)
+    ) {
+      return;
+    }
     $('lightbox-img').src = src;
     $('modal-lightbox').classList.remove('hidden');
   }
@@ -1970,15 +2611,17 @@
             let cls = 'rev-opt';
             if (isCorrect) cls += ' opt-correct';
             else if (isUser && !isCorrect) cls += ' opt-user-wrong';
+            const safeOptIdx = escapeHtml(opt.index);
+            const safeOptLetter = escapeHtml(letters[oIdx] || opt.index);
 
             return `
               <div class="${cls}">
-                <strong>${letters[oIdx] || opt.index}.</strong>
+                <strong>${safeOptLetter}.</strong>
                 <div style="flex:1;">
                   ${opt.text ? `<span>${escapeHtml(opt.text)}</span>` : ''}
                   ${
                     opt.diagram
-                      ? `<div class="option-diagram-wrap" style="margin-top:4px;"><img class="option-diagram-img" src="${escapeHtml(opt.diagram)}" alt="Option ${opt.index}" /></div>`
+                      ? `<div class="option-diagram-wrap" style="margin-top:4px;"><img class="option-diagram-img" src="${escapeHtml(opt.diagram)}" alt="Option ${safeOptIdx}" /></div>`
                       : ''
                   }
                 </div>
@@ -1993,12 +2636,12 @@
           <article class="review-card is-${outcome}">
             <div class="review-card-head">
               <div>
-                <strong>${escapeHtml(shortSection(q.section))} &bull; Q${q.questionNumber}</strong>
-                <span class="muted" style="margin-left:8px;">(#${q.globalNumber} &bull; Time: ${formatClock(
+                <strong>${escapeHtml(shortSection(q.section))} &bull; Q${escapeHtml(q.questionNumber)}</strong>
+                <span class="muted" style="margin-left:8px;">(#${escapeHtml(q.globalNumber)} &bull; Time: ${formatClock(
           r.timeSpent || 0
         )}${r.marked ? ' &bull; Marked' : ''})</span>
               </div>
-              <span class="status-badge ${outcome}">${badgeText}</span>
+              <span class="status-badge ${outcome}">${escapeHtml(badgeText)}</span>
             </div>
 
             ${
@@ -2052,7 +2695,30 @@
     });
 
     $('btn-toggle-import').addEventListener('click', () => {
-      $('import-drawer').classList.toggle('hidden');
+      const drawer = $('import-drawer');
+      if (drawer.classList.contains('hidden')) {
+        openImportDrawer();
+      } else {
+        closeImportDrawer();
+      }
+    });
+
+    $('btn-close-import').addEventListener('click', closeImportDrawer);
+
+    const importDrawer = $('import-drawer');
+    importDrawer.addEventListener('mouseenter', () => {
+      state.importHovering = true;
+      if (state.importIdleTimer) {
+        clearTimeout(state.importIdleTimer);
+        state.importIdleTimer = null;
+      }
+    });
+    importDrawer.addEventListener('mouseleave', () => {
+      state.importHovering = false;
+      scheduleImportDrawerAutoHide(IMPORT_IDLE_MS);
+    });
+    ['focusin', 'focusout', 'input', 'pointerdown', 'keydown', 'dragover'].forEach((evt) => {
+      importDrawer.addEventListener(evt, () => scheduleImportDrawerAutoHide(IMPORT_IDLE_MS));
     });
 
     $('btn-banner-resume').addEventListener('click', async () => {
@@ -2076,7 +2742,7 @@
     // Open import drawer automatically if user drags a file anywhere on Home
     $('view-home').addEventListener('dragenter', (e) => {
       if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
-        $('import-drawer').classList.remove('hidden');
+        openImportDrawer();
       }
     });
 
@@ -2179,6 +2845,8 @@
 
     // Exam controls
     $('btn-prev-q').addEventListener('click', () => goToQuestion(state.exam.currentIndex - 1));
+    $('btn-next-section').addEventListener('click', openNextSectionModal);
+    $('btn-confirm-next-section').addEventListener('click', () => advanceToNextSection(false));
     $('btn-save-next').addEventListener('click', saveAndNext);
     $('btn-mark-review').addEventListener('click', markForReviewAndNext);
     $('btn-clear-response').addEventListener('click', clearResponse);
@@ -2248,6 +2916,7 @@
       if (!$('view-exam').classList.contains('active') || !state.exam || state.exam.isPaused) return;
       if (
         !$('modal-submit').classList.contains('hidden') ||
+        !$('modal-next-section').classList.contains('hidden') ||
         !$('modal-qpaper').classList.contains('hidden') ||
         !$('modal-guide').classList.contains('hidden') ||
         !$('modal-lightbox').classList.contains('hidden')

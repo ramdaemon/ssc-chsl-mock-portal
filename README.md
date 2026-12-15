@@ -24,7 +24,7 @@ All paper downloading, `.zip` extraction (`DecompressionStream`), diagram render
    - Imported papers and diagram `Blob`s are stored in your browser's **IndexedDB** (`chsl_mock_portal_db`), and attempt history + in-progress tests are saved in **localStorage**.
 
 ### Test Features
-- **Exam Mode:** Timed countdown (`60 minutes` full paper, proportional duration per section) with solutions locked until submission.
+- **Exam Mode (SSC CHSL 2026 Pattern):** Per-section independent timers on full papers (`15 minutes` per section across 4 sections; zero carryover of unused time, completed sections lock automatically) with solutions revealed after submission.
 - **Practice Mode:** Untimed stopwatch with an inline **`Check Answer`** button for instant feedback.
 - **Marking & Controls:** `+2.00` / `-0.50` default marking (or per-paper values from `metadata`), 5-state question palette, Cloze passage highlighting, click-to-zoom diagrams, dark/light theme, and keyboard shortcuts (`1`–`4`, `Enter`/`→`, `←`, `M`, `C`).
 

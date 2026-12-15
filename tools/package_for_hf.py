@@ -10,16 +10,43 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import re
 import zipfile
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PROCESSED_DIR = ROOT_DIR / "processed_papers"
 OUTPUT_DIR = ROOT_DIR / "hf_bundle"
+SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+HF_REPO_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$")
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
+def validate_safe_diagram(folder: Path, folder_root: Path, rel_path: object, context: str) -> None:
+    if not isinstance(rel_path, str):
+        raise ValueError(f"{folder.name}: {context} diagram must be a relative file path string")
+    cleaned = rel_path.strip().replace("\\", "/")
+    if not cleaned or cleaned.startswith("/") or ".." in cleaned.split("/"):
+        raise ValueError(f"{folder.name}: unsafe {context} diagram path '{rel_path}'")
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", cleaned) or cleaned.startswith("//"):
+        raise ValueError(f"{folder.name}: external/data URI not allowed in dataset ({context}: '{rel_path}')")
+
+    target = (folder / cleaned).resolve()
+    if not target.is_relative_to(folder_root):
+        raise ValueError(f"{folder.name}: {context} diagram escapes paper directory ('{rel_path}')")
+    if target.is_symlink():
+        raise ValueError(f"{folder.name}: symlink not allowed for {context} diagram ('{rel_path}')")
+    if target.suffix.lower() not in ALLOWED_IMAGE_EXTS:
+        raise ValueError(f"{folder.name}: unsupported {context} diagram format '{target.suffix}' (raster images only)")
+    if not target.is_file():
+        raise FileNotFoundError(f"{folder.name}: missing {context} diagram {rel_path}")
 
 
 def validate_paper_folder(folder: Path) -> dict:
+    folder_root = folder.resolve()
     q_path = folder / "questions.json"
+    if q_path.is_symlink():
+        raise ValueError(f"{folder.name}: questions.json cannot be a symlink")
     if not q_path.is_file():
         raise FileNotFoundError(f"Missing questions.json in {folder}")
 
@@ -37,6 +64,8 @@ def validate_paper_folder(folder: Path) -> dict:
             raise ValueError(f"{folder.name}: missing metadata.{req_meta}")
 
     for idx, q in enumerate(questions, 1):
+        if not isinstance(q, dict):
+            raise ValueError(f"{folder.name}: question {idx} must be an object")
         opts = q.get("options")
         if not isinstance(opts, list) or len(opts) != 4:
             raise ValueError(f"{folder.name}: question {idx} must have 4 options")
@@ -44,18 +73,22 @@ def validate_paper_folder(folder: Path) -> dict:
             raise ValueError(f"{folder.name}: question {idx} has invalid correct_option")
 
         diag = q.get("diagram")
-        if diag and not (folder / diag).is_file():
-            raise FileNotFoundError(f"{folder.name}: missing question diagram {diag}")
+        if diag:
+            validate_safe_diagram(folder, folder_root, diag, f"question {idx}")
 
-        for o in opts:
+        for opt_idx, o in enumerate(opts, 1):
             od = o.get("diagram") if isinstance(o, dict) else None
-            if od and not (folder / od).is_file():
-                raise FileNotFoundError(f"{folder.name}: missing option diagram {od}")
+            if od:
+                validate_safe_diagram(folder, folder_root, od, f"question {idx} option {opt_idx}")
 
     return doc
 
 
 def package_papers(repo_slug: str) -> dict:
+    if repo_slug:
+        if not HF_REPO_RE.match(repo_slug) or ".." in repo_slug.split("/"):
+            raise ValueError(f"Invalid Hugging Face dataset repo slug: {repo_slug}")
+
     if not PROCESSED_DIR.is_dir():
         raise FileNotFoundError(f"Missing {PROCESSED_DIR}")
 
@@ -65,8 +98,10 @@ def package_papers(repo_slug: str) -> dict:
     catalog_entries = []
 
     for sub in sorted(PROCESSED_DIR.iterdir(), key=lambda p: p.name.lower()):
-        if not sub.is_dir():
+        if sub.is_symlink() or not sub.is_dir():
             continue
+        if not SAFE_ID_RE.match(sub.name) or sub.name in (".", ".."):
+            raise ValueError(f"Unsafe paper folder name: {sub.name}")
 
         doc = validate_paper_folder(sub)
         meta = doc["metadata"]
@@ -75,29 +110,40 @@ def package_papers(repo_slug: str) -> dict:
 
         zip_rel = f"papers/{sub.name}.zip"
         zip_path = OUTPUT_DIR / zip_rel
+        sub_root = sub.resolve()
 
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
             for item in sorted(sub.rglob("*")):
+                if item.is_symlink():
+                    raise ValueError(f"{sub.name}: symlink not allowed inside packaged paper ({item})")
                 if item.is_file():
+                    resolved_item = item.resolve()
+                    if not resolved_item.is_relative_to(sub_root):
+                        raise ValueError(f"{sub.name}: file escapes paper root ({item})")
+                    if item.name != "questions.json" and item.suffix.lower() not in ALLOWED_IMAGE_EXTS:
+                        raise ValueError(f"{sub.name}: unsupported asset type in paper folder ({item.name})")
                     arcname = f"{sub.name}/{item.relative_to(sub).as_posix()}"
                     zf.write(item, arcname)
 
         size_bytes = zip_path.stat().st_size
-        title = meta.get("title") or f"{meta.get('exam_name')} — {meta.get('exam_date')}"
+        title = str(meta.get("title") or f"{meta.get('exam_name')} — {meta.get('exam_date')}")
+        duration_minutes = int(meta.get("duration_minutes", 60))
+        marks_correct = float(meta.get("marks_correct", 2))
+        marks_wrong = float(meta.get("marks_wrong", 0.5))
 
         catalog_entries.append(
             {
                 "id": sub.name,
                 "title": title,
-                "exam_name": meta.get("exam_name", ""),
-                "exam_date": meta.get("exam_date", ""),
-                "exam_time": meta.get("exam_time", ""),
-                "total_questions": len(questions),
-                "section_count": len(sections),
-                "duration_minutes": meta.get("duration_minutes", 60),
-                "marks_correct": meta.get("marks_correct", 2),
-                "marks_wrong": meta.get("marks_wrong", 0.5),
-                "size_bytes": size_bytes,
+                "exam_name": str(meta.get("exam_name", "")),
+                "exam_date": str(meta.get("exam_date", "")),
+                "exam_time": str(meta.get("exam_time", "")),
+                "total_questions": int(len(questions)),
+                "section_count": int(len(sections)),
+                "duration_minutes": duration_minutes,
+                "marks_correct": int(marks_correct) if marks_correct.is_integer() else marks_correct,
+                "marks_wrong": int(marks_wrong) if marks_wrong.is_integer() else marks_wrong,
+                "size_bytes": int(size_bytes),
                 "zip_path": zip_rel,
             }
         )
@@ -118,9 +164,13 @@ def package_papers(repo_slug: str) -> dict:
     return catalog
 
 
+def _md_cell(value: object) -> str:
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip()
+
+
 def write_dataset_readme(entries: list[dict], repo_slug: str) -> None:
     rows = "\n".join(
-        f"| `{e['id']}` | {e['title']} | {e['exam_date']} | {e['total_questions']} | {round(e['size_bytes'] / 1024, 1)} KB | `{e['zip_path']}` |"
+        f"| `{_md_cell(e['id'])}` | {_md_cell(e['title'])} | {_md_cell(e['exam_date'])} | {e['total_questions']} | {round(e['size_bytes'] / 1024, 1)} KB | `{_md_cell(e['zip_path'])}` |"
         for e in entries
     )
 

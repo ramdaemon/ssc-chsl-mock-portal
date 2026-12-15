@@ -3,13 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data: https:; connect-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <title>SSC CHSL Tier-I Mock Test Portal</title>
   <meta name="description" content="Free instant SSC CHSL Tier-I Computer-Based Mock Tests with previous-year shifts, timed exam mode, practice mode, section analytics, and solutions review." />
   <meta property="og:title" content="SSC CHSL Tier-I Mock Test Portal" />
   <meta property="og:description" content="Pick any SSC CHSL Tier-I shift and start practicing in 1 click—with timer, question palette, and instant scorecards." />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231d4ed8'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='Arial,sans-serif' font-weight='800' font-size='22'%3ECHSL%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=20261215d" />
 </head>
 <body>
   <!-- ======================== HOME / PAPER LOBBY ======================== -->
@@ -73,6 +77,9 @@
                 <input type="file" id="custom-json-input" accept=".json,application/json" hidden />
                 + Choose JSON
               </label>
+              <button type="button" id="btn-close-import" class="btn btn-ghost btn-sm" title="Close import panel" aria-label="Close import panel">
+                &times;
+              </button>
             </div>
           </div>
 
@@ -96,7 +103,7 @@
                 aria-label="Hugging Face dataset repository"
               />
               <button type="button" id="btn-hf-catalog" class="btn btn-outline btn-sm">Sync Source</button>
-              <a id="hf-open-repo-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-sm hidden">
+              <a id="hf-open-repo-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">
                 HF &#8599;
               </a>
             </div>
@@ -235,6 +242,9 @@
     <!-- Section Navigation Bar -->
     <nav id="section-tabs" class="section-tabs" aria-label="Exam Sections"></nav>
 
+    <!-- Non-blocking Section Auto-Advance Banner -->
+    <div id="exam-section-notice" class="section-notice-banner hidden" role="status" aria-live="polite"></div>
+
     <!-- Main CBT Split Layout -->
     <div class="cbt-workspace">
       <!-- Question Stage -->
@@ -295,6 +305,9 @@
           <div class="action-bar-right">
             <button type="button" id="btn-prev-q" class="btn btn-outline">
               &larr; Prev
+            </button>
+            <button type="button" id="btn-next-section" class="btn btn-outline hidden" title="Submit current section and move to the next (unused time does not carry over)">
+              Next Section &rarr;
             </button>
             <button type="button" id="btn-save-next" class="btn btn-primary">
               Save &amp; Next &rarr;
@@ -457,6 +470,23 @@
     </div>
   </div>
 
+  <!-- Section Switch Confirmation Modal -->
+  <div id="modal-next-section" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-next-sec-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-next-sec-title">Move to Next Section?</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-next-section">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="next-section-msg" class="muted"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline modal-close" data-close="modal-next-section">Stay Here</button>
+        <button type="button" id="btn-confirm-next-section" class="btn btn-primary">Lock &amp; Start Next Section &rarr;</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Quick Exam Guide Modal (Palette Legend + Shortcuts) -->
   <div id="modal-guide" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-guide-title">
     <div class="modal-card">
@@ -490,6 +520,11 @@
             </div>
           </div>
 
+          <h4>Sectional Timer (SSC CHSL 2026 Pattern)</h4>
+          <p class="muted" style="margin-bottom:14px;">
+            In full-paper Exam Mode, each section has its own independent timer (e.g. 15 minutes per section). Unused time does <strong>not</strong> carry over, and completed sections are locked.
+          </p>
+
           <h4>Keyboard Shortcuts</h4>
           <div class="shortcuts-row">
             <span><kbd>1</kbd>–<kbd>4</kbd> Select Option</span>
@@ -514,6 +549,6 @@
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=20261215d"></script>
 </body>
 </html>
