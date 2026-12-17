@@ -45,18 +45,22 @@ Convert any SSC CHSL Tier-I PDF into a downloadable `.zip` pack matching the v1.
 ```text
 Using the attached `paper.schema.json` and `PAPER_FORMAT.md` as the strict specification, extract all 100 questions from the attached SSC CHSL Tier-I PDF into a downloadable ZIP file.
 
-Inside the ZIP, create a single top-level folder named `ssc_chsl_<YYYY>_<MM>_<DD>_shift<N>` (derived from the exam date and shift in the PDF, e.g. `ssc_chsl_2020_10_16_shift1`) with this exact layout:
+Inside the ZIP, create a single top-level folder matching `metadata.paper_id`:
+- Official Tier-I shift: `ssc_chsl_<YYYY>_<MM>_<DD>_shift<N>` (e.g. `ssc_chsl_2023_03_09_shift1`)
+- Similar Paper mock: `ssc_chsl_<YYYY>_<MM>_<DD>_shift<N>_similar` (e.g. `ssc_chsl_2025_11_13_shift2_similar`)
 
-ssc_chsl_<YYYY>_<MM>_<DD>_shift<N>/
+with this exact layout:
+
+<paper_id>/
   questions.json
   diagrams/
     <cropped diagram PNGs>
 
 Strict requirements:
 1. `questions.json` must validate against `paper.schema.json` (`schema_version: "1.0"`, `metadata`, `questions`).
-2. Do NOT wrap the folder inside another parent folder (only one `ssc_chsl_.../` folder at the ZIP root, with `questions.json` and `diagrams/` directly inside it).
+2. Do NOT wrap the folder inside another parent folder (only one `<paper_id>/` folder at the ZIP root, with `questions.json` and `diagrams/` directly inside it).
 3. Do NOT include candidate response fields (`chosen_option`, `status`).
-4. Populate `metadata.title` as `"SSC CHSL <Exam Year> Tier-I — <DD Mon YYYY> (Shift <N>)"`, along with `exam_name`, `subject`, `exam_date` (`YYYY-MM-DD`), `exam_time`, `source_file`, `total_questions` (`100`), `duration_minutes` (`60`), `marks_correct` (`2`), `marks_wrong` (`0.5`), and `sections`.
+4. Populate ALL required `metadata` fields: `paper_id`, `title` (`"SSC CHSL <Exam Year> <Tier> — <DD Mon YYYY> (Shift <N>)"` or `"(Shift <N>, Similar Paper)"`), `exam_name`, `exam_year` (integer, e.g. `2022`), `tier` (`"Tier-I"`), `shift` (`1`–`4` or `null`), `subject`, `language` (`"English"`), `paper_type` (`"official"` or `"similar"`), `exam_date` (`YYYY-MM-DD`), `exam_time` (exact clock window from PDF like `"09:00 AM - 10:00 AM"` or `null` if absent—do not guess), `source_file`, `total_questions` (`100`), `duration_minutes` (`60`), `marks_correct` (`2`), `marks_wrong` (`0.5`), and `sections`.
 5. For Cloze Test / comprehension questions sharing a passage, include the full passage text in `passage` on each of those questions.
 6. Number `question_number` from 1 to 25 within each section (100 questions total) and set `correct_option` as an integer `1`, `2`, `3`, or `4`.
 7. Crop every figure/graph/diagram cleanly into `diagrams/` as PNGs:

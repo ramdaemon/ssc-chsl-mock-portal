@@ -512,15 +512,24 @@
         (meta.exam_name && meta.exam_date ? `${meta.exam_name} — ${meta.exam_date}` : paperId)
     );
 
-    const examDate = meta.exam_date ? String(meta.exam_date) : '';
-    const examTime = meta.exam_time ? String(meta.exam_time) : '10:00 AM - 11:00 AM';
+    const examDate = meta.exam_date ? String(meta.exam_date).trim() : '';
+    const examTime = meta.exam_time ? String(meta.exam_time).trim() : '';
+    const shiftNum = meta.shift != null ? toPositiveInt(meta.shift, null) : null;
+    const examYear = meta.exam_year != null ? toPositiveInt(meta.exam_year, null) : null;
+    const tier = meta.tier ? String(meta.tier).trim() : '';
+    const paperType = meta.paper_type ? String(meta.paper_type).trim().toLowerCase() : 'official';
+    const timeOrShift = examTime || (shiftNum ? `Shift ${shiftNum}` : '');
 
     return {
       id: String(paperId),
       title,
-      shortTitle: examDate ? `${examDate}${meta.exam_time ? ` • ${examTime}` : ''}` : title,
+      shortTitle: examDate ? `${examDate}${timeOrShift ? ` • ${timeOrShift}` : ''}` : title,
       examDate,
       examTime,
+      examYear,
+      tier,
+      shift: shiftNum,
+      paperType,
       totalQuestions: questions.length,
       sectionCount: sections.length,
       durationMinutes: toPositiveInt(meta.duration_minutes, 60),
@@ -577,6 +586,7 @@
       const meta = raw.metadata || {};
       const derivedId =
         folderName ||
+        (meta.paper_id ? slugify(meta.paper_id) : '') ||
         slugify(meta.title || `${meta.exam_name || fallbackLabel}_${meta.exam_date || ''}`);
 
       // Collect all assets under this paper's folder
@@ -613,6 +623,15 @@
     return importedPapers;
   }
 
+  function comparePaperEntries(a, b) {
+    const dateCmp = (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99');
+    if (dateCmp !== 0) return dateCmp;
+    const shiftA = a.shift != null ? Number(a.shift) : 99;
+    const shiftB = b.shift != null ? Number(b.shift) : 99;
+    if (shiftA !== shiftB) return shiftA - shiftB;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  }
+
   async function saveOrUpdateLibraryRecord(record) {
     // Revoke old blob URLs & invalidate normalized cache for this paper
     revokePaperBlobUrls(record.id);
@@ -624,9 +643,7 @@
     } else {
       state.library.push(record);
     }
-    state.library.sort((a, b) =>
-      (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
-    );
+    state.library.sort(comparePaperEntries);
     await dbSavePaper(record);
   }
 
@@ -834,8 +851,12 @@
                   return {
                     id,
                     title: String(p.title || id),
-                    exam_date: p.exam_date ? String(p.exam_date) : '',
-                    exam_time: p.exam_time ? String(p.exam_time) : '10:00 AM - 11:00 AM',
+                    exam_date: p.exam_date ? String(p.exam_date).trim() : '',
+                    exam_time: p.exam_time ? String(p.exam_time).trim() : '',
+                    exam_year: p.exam_year != null ? toPositiveInt(p.exam_year, null) : null,
+                    tier: p.tier ? String(p.tier).trim() : '',
+                    shift: p.shift != null ? toPositiveInt(p.shift, null) : null,
+                    paper_type: p.paper_type ? String(p.paper_type).trim().toLowerCase() : 'official',
                     total_questions: toPositiveInt(p.total_questions, 100),
                     section_count: toPositiveInt(p.section_count, 4),
                     duration_minutes: toPositiveInt(p.duration_minutes, 60),
@@ -1028,7 +1049,9 @@
         const folderHint = parsedUrl.pathname.split('/').slice(-2, -1)[0] || '';
         const meta = raw.metadata || {};
         const paperId =
-          folderHint || slugify(meta.title || `${meta.exam_name || 'remote'}_${meta.exam_date || ''}`);
+          folderHint ||
+          (meta.paper_id ? slugify(meta.paper_id) : '') ||
+          slugify(meta.title || `${meta.exam_name || 'remote'}_${meta.exam_date || ''}`);
         const record = buildPaperRecord(raw, paperId, {}, parsedUrl.href);
         await saveOrUpdateLibraryRecord(record);
         renderPapersGrid();
@@ -1153,8 +1176,11 @@
       title: String(record.title),
       shortTitle: String(record.shortTitle),
       examName: meta.exam_name ? String(meta.exam_name) : 'SSC CHSL Tier I',
-      examDate: meta.exam_date ? String(meta.exam_date) : 'N/A',
-      examTime: meta.exam_time ? String(meta.exam_time) : '10:00 AM - 11:00 AM',
+      examDate: meta.exam_date ? String(meta.exam_date).trim() : 'N/A',
+      examTime: meta.exam_time ? String(meta.exam_time).trim() : '',
+      shift: meta.shift != null ? toPositiveInt(meta.shift, null) : null,
+      tier: meta.tier ? String(meta.tier).trim() : '',
+      paperType: meta.paper_type ? String(meta.paper_type).trim().toLowerCase() : 'official',
       durationMinutes: toPositiveInt(meta.duration_minutes, 60),
       sectionDurations: sanitizeSectionDurations(meta.section_durations),
       marksCorrect: toFiniteNumber(meta.marks_correct, MARKS_CORRECT),
@@ -1250,9 +1276,7 @@
       renderHistoryTable();
 
       const stored = await dbGetAllPapers();
-      state.library = stored.sort(
-        (a, b) => (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
-      );
+      state.library = stored.sort(comparePaperEntries);
       renderScopeOptions();
       renderResumeBanner();
       renderPapersGrid();
@@ -1320,11 +1344,15 @@
     const map = new Map();
 
     state.library.forEach((lib) => {
+      const libMeta = (lib.raw && lib.raw.metadata) || {};
       map.set(lib.id, {
         id: lib.id,
         title: lib.title,
         examDate: lib.examDate || '',
-        examTime: lib.examTime || '10:00 AM - 11:00 AM',
+        examTime: lib.examTime != null ? String(lib.examTime).trim() : '',
+        shift: lib.shift != null ? lib.shift : (libMeta.shift != null ? toPositiveInt(libMeta.shift, null) : null),
+        tier: lib.tier || (libMeta.tier ? String(libMeta.tier) : ''),
+        paperType: lib.paperType || (libMeta.paper_type ? String(libMeta.paper_type).toLowerCase() : 'official'),
         totalQuestions: lib.totalQuestions,
         sectionCount: lib.sectionCount,
         durationMinutes: lib.durationMinutes,
@@ -1339,13 +1367,19 @@
       const existing = map.get(remote.id);
       if (existing) {
         existing.sizeBytes = remote.size_bytes || 0;
+        if (remote.shift != null && existing.shift == null) existing.shift = remote.shift;
+        if (remote.paper_type && !existing.paperType) existing.paperType = remote.paper_type;
+        if (remote.exam_time && !existing.examTime) existing.examTime = remote.exam_time;
         return;
       }
       map.set(remote.id, {
         id: remote.id,
         title: remote.title,
         examDate: remote.exam_date || '',
-        examTime: remote.exam_time || '10:00 AM - 11:00 AM',
+        examTime: remote.exam_time || '',
+        shift: remote.shift != null ? remote.shift : null,
+        tier: remote.tier || '',
+        paperType: remote.paper_type || 'official',
         totalQuestions: remote.total_questions || 100,
         sectionCount: remote.section_count || 4,
         durationMinutes: remote.duration_minutes || 60,
@@ -1356,9 +1390,7 @@
       });
     });
 
-    return Array.from(map.values()).sort(
-      (a, b) => (a.examDate || '9999-99-99').localeCompare(b.examDate || '9999-99-99') || a.id.localeCompare(b.id)
-    );
+    return Array.from(map.values()).sort(comparePaperEntries);
   }
 
   function renderPapersGrid() {
@@ -1375,7 +1407,10 @@
         !query ||
         (p.title || '').toLowerCase().includes(query) ||
         (p.id || '').toLowerCase().includes(query) ||
-        (p.examDate || '').toLowerCase().includes(query)
+        (p.examDate || '').toLowerCase().includes(query) ||
+        (p.examTime || '').toLowerCase().includes(query) ||
+        (p.paperType || '').toLowerCase().includes(query) ||
+        (p.shift != null && `shift ${p.shift}`.includes(query))
     );
 
     $('papers-count-badge').textContent = state.catalogLoading && !unified.length
@@ -1408,12 +1443,15 @@
       const marksCorrect = toFiniteNumber(entry.marksCorrect, MARKS_CORRECT);
       const maxMarks = totalQ * marksCorrect;
 
+      const timeOrShiftLabel = entry.examTime || (entry.shift != null ? `Shift ${entry.shift}` : '');
+
       return `
         <article class="paper-card">
           <div class="paper-card-top">
             <div class="paper-date-row">
-              <span>${escapeHtml(entry.examDate || 'Practice Shift')}${entry.examTime ? ` &bull; ${escapeHtml(entry.examTime)}` : ''}</span>
+              <span>${escapeHtml(entry.examDate || 'Practice Shift')}${timeOrShiftLabel ? ` &bull; ${escapeHtml(timeOrShiftLabel)}` : ''}</span>
               <div class="paper-card-badges">
+                ${entry.paperType === 'similar' ? '<span class="pill-tag">Similar</span>' : ''}
                 ${
                   entry.inLibrary
                     ? '<span class="pill-tag pill-saved">Saved Offline ✓</span>'

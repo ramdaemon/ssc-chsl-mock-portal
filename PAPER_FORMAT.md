@@ -26,12 +26,18 @@ processed_papers/
 {
   "schema_version": "1.0",
   "metadata": {
+    "paper_id": "ssc_chsl_2023_03_09_shift1",
     "title": "SSC CHSL 2022 Tier-I — 09 Mar 2023 (Shift 1)",
-    "exam_name": "Combined Higher Secondary Level Examination 2022 Tier I",
-    "subject": "CHSL Tier 1",
+    "exam_name": "Combined Higher Secondary Level Examination Tier I 2022",
+    "exam_year": 2022,
+    "tier": "Tier-I",
+    "shift": 1,
+    "subject": "CHSL Exam 2022 Tier I",
+    "language": "English",
+    "paper_type": "official",
     "exam_date": "2023-03-09",
     "exam_time": "09:00 AM - 10:00 AM",
-    "source_file": "SSC-CHSL-09-03-2023-S1.pdf",
+    "source_file": "SSC-CHSL-Question-Paper-2022-PDF-in-English--09-03-2023-S1-1.pdf",
     "total_questions": 100,
     "duration_minutes": 60,
     "marks_correct": 2,
@@ -81,8 +87,11 @@ processed_papers/
 ```
 
 ### Field Notes
-- **`metadata.title`** *(optional)*: Custom card title. If omitted, the portal builds one from `exam_name`, `exam_date`, and `exam_time`.
-- **`metadata.duration_minutes`**, **`marks_correct`**, **`marks_wrong`** *(optional)*: Defaults to `60` min, `+2`, `-0.5`.
+- **`metadata.paper_id`**: Unique lowercase ID matching the folder/ZIP name (`ssc_chsl_<YYYY>_<MM>_<DD>_shift<N>`, or append `_similar` for Similar Papers, or `ssc_chsl_tier2_<YYYY>_<MM>_<DD>_shift<N>` for Tier-II).
+- **`metadata.title`**: Display title (`"SSC CHSL <Exam Year> <Tier> — <DD Mon YYYY> (Shift <N>)"`; include `, Similar Paper` for similar/mock PDFs).
+- **`metadata.exam_year`**, **`tier`**, **`shift`**, **`paper_type`**, **`language`**: Required unique-identification fields (`paper_type`: `"official"` | `"similar"` | `"custom"`).
+- **`metadata.exam_time`**: Exact shift window from the PDF header (e.g. `"09:00 AM - 10:00 AM"`, `"11:45 AM - 12:45 PM"`, `"02:30 PM - 03:30 PM"`, `"05:15 PM - 06:15 PM"`, `"10:00 AM - 11:00 AM"`). Set to `null` if the PDF (e.g. a Similar Paper) does not state a shift clock time—never guess.
+- **`metadata.duration_minutes`**, **`section_durations`** *(optional)*, **`marks_correct`**, **`marks_wrong`**: Defaults to `60` min (`section_durations` splits equally when omitted), `+2`, `-0.5`.
 - **`questions[].passage`**: Include the full passage text on each cloze/comprehension question, or `null`.
 - **`questions[].diagram` / `options[].diagram`**: Relative path inside that paper's folder (e.g. `"diagrams/fig1.png"`).
 - **`questions[].correct_option`**: `1`-indexed (`1`, `2`, `3`, or `4`).

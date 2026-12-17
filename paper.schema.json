@@ -12,25 +12,76 @@
     },
     "metadata": {
       "type": "object",
-      "required": ["exam_name", "exam_date"],
+      "required": [
+        "paper_id",
+        "title",
+        "exam_name",
+        "exam_year",
+        "tier",
+        "shift",
+        "exam_date",
+        "exam_time",
+        "paper_type",
+        "sections"
+      ],
       "properties": {
+        "paper_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:_[a-z0-9]+)*$",
+          "description": "Unique canonical paper/folder ID, e.g. 'ssc_chsl_2023_03_09_shift1' or 'ssc_chsl_2025_11_13_shift2_similar'."
+        },
         "title": {
           "type": "string",
-          "description": "Optional display title shown on the Home card (defaults to exam_name + exam_date + exam_time)."
+          "description": "Display title shown on the Home card, e.g. 'SSC CHSL 2022 Tier-I — 09 Mar 2023 (Shift 1)'."
         },
         "exam_name": { "type": "string" },
+        "exam_year": {
+          "type": "integer",
+          "minimum": 2010,
+          "maximum": 2050,
+          "description": "Official exam cycle year (e.g. 2019 for Oct 2020 exam, 2022 for Mar 2023 exam, 2025 for Nov 2025)."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["Tier-I", "Tier-II"],
+          "description": "Exam tier."
+        },
+        "shift": {
+          "type": ["integer", "null"],
+          "enum": [1, 2, 3, 4, null],
+          "description": "Shift number (1-4) on exam_date, or null if unspecified."
+        },
         "subject": { "type": "string" },
+        "language": {
+          "type": "string",
+          "default": "English"
+        },
+        "paper_type": {
+          "type": "string",
+          "enum": ["official", "similar", "custom"],
+          "default": "official",
+          "description": "Origin type: 'official' (TCS answer key), 'similar' (memory/similar mock), or 'custom'."
+        },
         "exam_date": {
           "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
           "description": "ISO date YYYY-MM-DD (used for sorting and display)."
         },
-        "exam_time": { "type": "string" },
+        "exam_time": {
+          "type": ["string", "null"],
+          "description": "Exact shift timing window from PDF (e.g. '09:00 AM - 10:00 AM', '11:45 AM - 12:45 PM', '02:30 PM - 03:30 PM', '05:15 PM - 06:15 PM', '10:00 AM - 11:00 AM'), or null if absent."
+        },
         "source_file": { "type": "string" },
         "total_questions": { "type": "integer", "minimum": 1 },
         "duration_minutes": {
           "type": "integer",
           "minimum": 1,
           "default": 60
+        },
+        "section_durations": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "number", "exclusiveMinimum": 0 },
+          "description": "Optional per-section independent timer durations in minutes (overrides equal split)."
         },
         "marks_correct": {
           "type": "number",

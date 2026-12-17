@@ -11,15 +11,19 @@ import argparse
 import datetime
 import json
 import re
+import shutil
 import zipfile
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PROCESSED_DIR = ROOT_DIR / "processed_papers"
 OUTPUT_DIR = ROOT_DIR / "hf_bundle"
-SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+SAFE_ID_RE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 HF_REPO_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$")
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+ALLOWED_TIERS = {"Tier-I", "Tier-II"}
+ALLOWED_PAPER_TYPES = {"official", "similar", "custom"}
 
 
 def validate_safe_diagram(folder: Path, folder_root: Path, rel_path: object, context: str) -> None:
@@ -59,9 +63,31 @@ def validate_paper_folder(folder: Path) -> dict:
     if not isinstance(meta, dict) or not isinstance(questions, list) or not questions:
         raise ValueError(f"{folder.name}: invalid metadata or empty questions array")
 
-    for req_meta in ("exam_name", "exam_date"):
+    for req_meta in ("paper_id", "title", "exam_name", "exam_year", "tier", "exam_date", "paper_type", "sections"):
         if not meta.get(req_meta):
             raise ValueError(f"{folder.name}: missing metadata.{req_meta}")
+
+    if meta["paper_id"] != folder.name:
+        raise ValueError(f"{folder.name}: metadata.paper_id ('{meta['paper_id']}') must match folder name")
+    if not isinstance(meta["exam_year"], int) or not (2010 <= meta["exam_year"] <= 2050):
+        raise ValueError(f"{folder.name}: invalid metadata.exam_year")
+    if meta["tier"] not in ALLOWED_TIERS:
+        raise ValueError(f"{folder.name}: invalid metadata.tier '{meta['tier']}'")
+    if "shift" not in meta or meta["shift"] not in (1, 2, 3, 4, None):
+        raise ValueError(f"{folder.name}: metadata.shift must be 1..4 or null")
+    if not isinstance(meta["exam_date"], str) or not DATE_RE.match(meta["exam_date"]):
+        raise ValueError(f"{folder.name}: invalid metadata.exam_date '{meta.get('exam_date')}' (expected YYYY-MM-DD)")
+    if "exam_time" not in meta or (meta["exam_time"] is not None and not isinstance(meta["exam_time"], str)):
+        raise ValueError(f"{folder.name}: metadata.exam_time must be a string or null")
+    if meta["paper_type"] not in ALLOWED_PAPER_TYPES:
+        raise ValueError(f"{folder.name}: invalid metadata.paper_type '{meta['paper_type']}'")
+
+    sec_durs = meta.get("section_durations")
+    if sec_durs is not None:
+        if not isinstance(sec_durs, dict) or any(
+            not isinstance(v, (int, float)) or v <= 0 for v in sec_durs.values()
+        ):
+            raise ValueError(f"{folder.name}: invalid metadata.section_durations")
 
     for idx, q in enumerate(questions, 1):
         if not isinstance(q, dict):
@@ -96,6 +122,7 @@ def package_papers(repo_slug: str) -> dict:
     papers_out.mkdir(parents=True, exist_ok=True)
 
     catalog_entries = []
+    seen_identities = {}
 
     for sub in sorted(PROCESSED_DIR.iterdir(), key=lambda p: p.name.lower()):
         if sub.is_symlink() or not sub.is_dir():
@@ -107,6 +134,19 @@ def package_papers(repo_slug: str) -> dict:
         meta = doc["metadata"]
         questions = doc["questions"]
         sections = meta.get("sections") or sorted({q.get("section") for q in questions if q.get("section")})
+
+        identity_key = (
+            meta["exam_date"],
+            meta.get("shift"),
+            (meta.get("exam_time") or "").strip().lower(),
+            meta["paper_type"],
+            meta["tier"],
+        )
+        if identity_key in seen_identities:
+            raise ValueError(
+                f"Duplicate paper identity {identity_key} between '{seen_identities[identity_key]}' and '{sub.name}'"
+            )
+        seen_identities[identity_key] = sub.name
 
         zip_rel = f"papers/{sub.name}.zip"
         zip_path = OUTPUT_DIR / zip_rel
@@ -126,7 +166,7 @@ def package_papers(repo_slug: str) -> dict:
                     zf.write(item, arcname)
 
         size_bytes = zip_path.stat().st_size
-        title = str(meta.get("title") or f"{meta.get('exam_name')} — {meta.get('exam_date')}")
+        title = str(meta["title"])
         duration_minutes = int(meta.get("duration_minutes", 60))
         marks_correct = float(meta.get("marks_correct", 2))
         marks_wrong = float(meta.get("marks_wrong", 0.5))
@@ -135,9 +175,14 @@ def package_papers(repo_slug: str) -> dict:
             {
                 "id": sub.name,
                 "title": title,
-                "exam_name": str(meta.get("exam_name", "")),
-                "exam_date": str(meta.get("exam_date", "")),
-                "exam_time": str(meta.get("exam_time", "")),
+                "exam_name": str(meta["exam_name"]),
+                "exam_year": int(meta["exam_year"]),
+                "tier": str(meta["tier"]),
+                "shift": meta["shift"],
+                "paper_type": str(meta["paper_type"]),
+                "language": str(meta.get("language") or "English"),
+                "exam_date": str(meta["exam_date"]),
+                "exam_time": str(meta["exam_time"] or ""),
                 "total_questions": int(len(questions)),
                 "section_count": int(len(sections)),
                 "duration_minutes": duration_minutes,
@@ -148,7 +193,9 @@ def package_papers(repo_slug: str) -> dict:
             }
         )
 
-    catalog_entries.sort(key=lambda e: (e.get("exam_date") or "9999-99-99", e["id"]))
+    catalog_entries.sort(
+        key=lambda e: (e.get("exam_date") or "9999-99-99", e["shift"] if e["shift"] is not None else 99, e["id"])
+    )
 
     catalog = {
         "schema_version": "1.0",
@@ -160,6 +207,10 @@ def package_papers(repo_slug: str) -> dict:
     (OUTPUT_DIR / "catalog.json").write_text(
         json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    for sync_name in ("paper.schema.json", "PAPER_FORMAT.md"):
+        src_doc = ROOT_DIR / sync_name
+        if src_doc.is_file():
+            shutil.copyfile(src_doc, OUTPUT_DIR / sync_name)
     write_dataset_readme(catalog_entries, repo_slug)
     return catalog
 
@@ -170,7 +221,7 @@ def _md_cell(value: object) -> str:
 
 def write_dataset_readme(entries: list[dict], repo_slug: str) -> None:
     rows = "\n".join(
-        f"| `{_md_cell(e['id'])}` | {_md_cell(e['title'])} | {_md_cell(e['exam_date'])} | {e['total_questions']} | {round(e['size_bytes'] / 1024, 1)} KB | `{_md_cell(e['zip_path'])}` |"
+        f"| `{_md_cell(e['id'])}` | {_md_cell(e['title'])} | {_md_cell(e['exam_date'])} | {_md_cell(e['exam_time'] or ('Shift ' + str(e['shift']) if e.get('shift') else '—'))} | {e['total_questions']} | {round(e['size_bytes'] / 1024, 1)} KB | `{_md_cell(e['zip_path'])}` |"
         for e in entries
     )
 
@@ -193,8 +244,8 @@ Structured previous-year SSC CHSL Tier-I mock test `.zip` packs (`questions.json
 
 ## Available Shifts ({len(entries)})
 
-| ID | Title | Date | Questions | Size | File |
-| --- | --- | --- | ---: | ---: | --- |
+| ID | Title | Date | Timing | Questions | Size | File |
+| --- | --- | --- | --- | ---: | ---: | --- |
 {rows}
 
 ## How to Use
